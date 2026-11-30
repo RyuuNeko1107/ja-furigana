@@ -5,6 +5,7 @@
 //! 分かれると TTS 記号列で accent 句の境界が入り (レ'ンキ/ュン')、 読みも 「キゅん」 のように
 //! 文字種が混ざる。 byte 隣接する直前 token へ結合して、 1 拍を 1 token に戻す。
 //!
+//! 直前の token がかな (ひらがな / カタカナ) で終わる時だけ結合する (記号・顔文字・漢字の ruby は割らない)。
 //! 促音 (っ / ッ) は 1 拍として独立して読めるので対象外。 どちらかの token が accent 句
 //! (辞書の bracket) を持つ時は触らない。
 
@@ -33,7 +34,9 @@ impl ReadingPostPass for SmallKanaJoinPass {
                     && prev.range.end == cur.range.start
                     && prev.accent_phrases.is_empty()
                     && cur.accent_phrases.is_empty()
-                    && !prev.surface.is_empty()
+                    && prev.surface.chars().next_back().is_some_and(|c| {
+                        crate::kana::is_hiragana_char(c) || crate::kana::is_katakana_char(c)
+                    })
             };
             if joinable {
                 let cur = tokens.remove(i);
@@ -84,6 +87,16 @@ mod tests {
         SmallKanaJoinPass.apply(&mut t);
         assert_eq!(t.len(), 2);
         let mut t = vec![tok("き", "キ", 0), tok("ゅん", "ゅん", 6)];
+        SmallKanaJoinPass.apply(&mut t);
+        assert_eq!(t.len(), 2);
+    }
+
+    #[test]
+    fn keeps_small_kana_after_kanji_or_symbol() {
+        let mut t = vec![tok("長", "ちょう", 0), tok("ぇ", "ぇ", 3)];
+        SmallKanaJoinPass.apply(&mut t);
+        assert_eq!(t.len(), 2);
+        let mut t = vec![tok("~", "~", 0), tok("ぃ", "ぃ", 1)];
         SmallKanaJoinPass.apply(&mut t);
         assert_eq!(t.len(), 2);
     }
