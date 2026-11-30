@@ -39,6 +39,9 @@ impl ReadingPostPass for SmallKanaJoinPass {
             let joinable = {
                 let (prev, cur) = (&tokens[i - 1], &tokens[i]);
                 cur.surface.chars().next().is_some_and(is_small_kana)
+                    && prev.range.end == cur.range.start
+                    && prev.accent_phrases.is_empty()
+                    && cur.accent_phrases.is_empty()
                     && prev.surface.chars().all(is_word_char)
                     && prev.surface.chars().next_back().is_some_and(|c| {
                         crate::kana::is_hiragana_char(c) || crate::kana::is_katakana_char(c)
