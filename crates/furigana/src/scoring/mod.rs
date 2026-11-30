@@ -58,4 +58,5 @@ pub mod person_names;
 pub mod phonojoin;
 pub mod pipeline;
 pub mod postpass;
+pub mod small_kana_join;
 pub mod special;

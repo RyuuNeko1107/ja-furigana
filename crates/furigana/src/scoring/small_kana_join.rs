@@ -1,0 +1,90 @@
+//! 小書き仮名で始まる token を直前の token に結合する post-pass。
+//!
+//! Lindera は 「きゅん」 を き / ゅん、 「てぃさん」 を て / ぃさん のように小書き仮名の手前で
+//! 切ることがある。 小書き仮名 (ゃゅょぁぃぅぇぉゎ) は直前の仮名と 1 拍を作るので、 token が
+//! 分かれると TTS 記号列で accent 句の境界が入り (レ'ンキ/ュン')、 読みも 「キゅん」 のように
+//! 文字種が混ざる。 byte 隣接する直前 token へ結合して、 1 拍を 1 token に戻す。
+//!
+//! 促音 (っ / ッ) は 1 拍として独立して読めるので対象外。 どちらかの token が accent 句
+//! (辞書の bracket) を持つ時は触らない。
+
+use crate::scoring::analyze::Token;
+use crate::scoring::postpass::ReadingPostPass;
+
+/// ひらがなの小書き仮名 (促音を除く)。 カタカナの小書き (悪ィ / 染岡ァ) は原文の字種のまま出す扱いが
+/// 既存の期待値なので対象外。
+fn is_small_kana(c: char) -> bool {
+    matches!(
+        c,
+        'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ'
+    )
+}
+
+/// 小書き仮名で始まる token を直前の token に結合する。
+pub struct SmallKanaJoinPass;
+
+impl ReadingPostPass for SmallKanaJoinPass {
+    fn apply(&self, tokens: &mut Vec<Token>) {
+        let mut i = 1;
+        while i < tokens.len() {
+            let joinable = {
+                let (prev, cur) = (&tokens[i - 1], &tokens[i]);
+                cur.surface.chars().next().is_some_and(is_small_kana)
+                    && prev.range.end == cur.range.start
+                    && prev.accent_phrases.is_empty()
+                    && cur.accent_phrases.is_empty()
+                    && !prev.surface.is_empty()
+            };
+            if joinable {
+                let cur = tokens.remove(i);
+                let prev = &mut tokens[i - 1];
+                prev.surface.push_str(&cur.surface);
+                prev.reading.push_str(&cur.reading);
+                prev.range.end = cur.range.end;
+                prev.ambiguous = false;
+                prev.alternatives.clear();
+            } else {
+                i += 1;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tok(surface: &str, reading: &str, start: usize) -> Token {
+        Token {
+            surface: surface.to_string(),
+            reading: reading.to_string(),
+            range: start..start + surface.len(),
+            accent_phrases: Vec::new(),
+            ambiguous: false,
+            alternatives: Vec::new(),
+            why: None,
+            band: 50,
+            is_name: false,
+        }
+    }
+
+    #[test]
+    fn joins_small_kana_to_previous_token() {
+        let mut t = vec![tok("き", "キ", 0), tok("ゅん", "ゅん", 3)];
+        SmallKanaJoinPass.apply(&mut t);
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].surface, "きゅん");
+        assert_eq!(t[0].reading, "キゅん");
+        assert_eq!(t[0].range, 0..9);
+    }
+
+    #[test]
+    fn keeps_sokuon_and_non_adjacent_tokens() {
+        let mut t = vec![tok("あ", "ア", 0), tok("っと", "ット", 3)];
+        SmallKanaJoinPass.apply(&mut t);
+        assert_eq!(t.len(), 2);
+        let mut t = vec![tok("き", "キ", 0), tok("ゅん", "ゅん", 6)];
+        SmallKanaJoinPass.apply(&mut t);
+        assert_eq!(t.len(), 2);
+    }
+}
