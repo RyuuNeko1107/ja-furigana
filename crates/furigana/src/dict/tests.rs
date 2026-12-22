@@ -226,6 +226,18 @@ fn merge_overwrites() {
 }
 
 #[test]
+fn merge_replaces_only_the_kanji_blocks_of_the_same_char() {
+    let block = |c: &str, r: &str| format!("[[kanji]]\nchar = \"{c}\"\ndefault = \"{r}\"\n");
+    let base = block("生", "セイ") + &block("行", "コウ");
+    let mut a = Dict::from_toml_str(&base, "a.toml").unwrap();
+    let b = Dict::from_toml_str(&block("生", "ナマ"), "b.toml").unwrap();
+    a.merge(b);
+    let mut chars: Vec<&str> = a.kanji.iter().map(|k| k.char.as_str()).collect();
+    chars.sort_unstable();
+    assert_eq!(chars, ["生", "行"]);
+}
+
+#[test]
 fn insert_works() {
     let mut d = Dict::new();
     d.insert("灰桜", "ハイザクラ");
