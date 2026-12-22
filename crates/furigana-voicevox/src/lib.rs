@@ -34,17 +34,64 @@
 use furigana::accent_symbols::{to_mora_phrases, MoraPhrase, MoraPhrases, PhraseBreak};
 use furigana::AccentResult;
 
+/// 1 句のモーラ数の上限。 VOICEVOX の kana parser は 300 モーラ程度で打ち切る
+const MAX_PHRASE_MORAE: usize = 200;
+
+/// カナ 1 字の母音 (母音の無い `ン` / `ッ` と記号は `None`)
+fn vowel_of(c: char) -> Option<&'static str> {
+    const ROWS: [(&str, &str); 5] = [
+        ("ア", "ァアカガサザタダナハバパマャヤラヮワヷ"),
+        ("イ", "ィイキギシジチヂニヒビピミリヰヸ"),
+        ("ウ", "ゥウクグスズツヅヌフブプムュユルヴ"),
+        ("エ", "ェエケゲセゼテデネヘベペメレヱヹ"),
+        ("オ", "ォオコゴソゾトドノホボポモョヨロヲヺ"),
+    ];
+    ROWS.iter()
+        .find(|(_, row)| row.contains(c))
+        .map(|(vowel, _)| *vowel)
+}
+
 /// 1 accent phrase を kana 記法へ (平板 / 不明は句末 `'`)。
-fn render_phrase(phrase: &MoraPhrase) -> String {
+///
+/// kana 記法は長音符 `ー` を受け付けない (`UNKNOWN_TEXT`) ので、 直前の母音のカナにする。
+/// `vowel` は直前の母音で、 句をまたいで引き継ぐ (「雨がー」 の `ー` は単独の句になる)。
+/// 読めるモーラが無い句は空文字列。 長すぎる句は `/` で分ける
+fn render_phrase(phrase: &MoraPhrase, vowel: &mut Option<&'static str>) -> String {
     let pos = phrase.nucleus_pos();
-    let mut out = String::new();
+    let mut morae: Vec<String> = Vec::with_capacity(phrase.morae.len());
+    let mut nucleus = None;
     for (i, m) in phrase.morae.iter().enumerate() {
-        out.push_str(m);
+        let mora = if *m == *"ー" {
+            vowel.map(str::to_string)
+        } else {
+            if let Some(v) = m.chars().rev().find_map(vowel_of) {
+                *vowel = Some(v);
+            }
+            Some(m.to_string())
+        };
+        if let Some(mora) = mora {
+            morae.push(mora);
+        }
         if i + 1 == pos {
-            out.push('\'');
+            nucleus = morae.len().checked_sub(1);
         }
     }
-    out
+    morae
+        .chunks(MAX_PHRASE_MORAE)
+        .enumerate()
+        .map(|(n, chunk)| {
+            // 核の無い塊は末尾に `'` (各句にちょうど 1 個)
+            let at = nucleus
+                .and_then(|p| p.checked_sub(n * MAX_PHRASE_MORAE))
+                .filter(|p| *p < chunk.len())
+                .unwrap_or(chunk.len() - 1);
+            let mut out = chunk[..=at].concat();
+            out.push('\'');
+            out.push_str(&chunk[at + 1..].concat());
+            out
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// [`AccentResult`] を AquesTalk-風記法 string に変換する。
@@ -70,20 +117,25 @@ pub fn to_aques_kana(result: &AccentResult) -> String {
 #[must_use]
 pub fn to_aques_kana_phrases(symbols: &MoraPhrases) -> String {
     let mut out = String::new();
+    let mut vowel = None;
     let mut question = symbols.trailing == PhraseBreak::Question;
-    for (i, phrase) in symbols.phrases.iter().enumerate() {
-        if i > 0 {
+    for phrase in &symbols.phrases {
+        if phrase.break_before == PhraseBreak::Question && !out.is_empty() {
+            question = true;
+        }
+        let rendered = render_phrase(phrase, &mut vowel);
+        if rendered.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
             out.push(match phrase.break_before {
                 PhraseBreak::None => '/',
                 // kana 記法の pause は 1 種類だけ。 文中の `？` もここでは
                 // pause として扱い、 尻上がりは末尾の `？` で表現する
                 _ => '、',
             });
-            if phrase.break_before == PhraseBreak::Question {
-                question = true;
-            }
         }
-        out.push_str(&render_phrase(phrase));
+        out.push_str(&rendered);
     }
     if question && !out.is_empty() {
         out.push('？');
@@ -95,6 +147,29 @@ pub fn to_aques_kana_phrases(symbols: &MoraPhrases) -> String {
 mod tests {
     use super::*;
     use furigana::Furigana;
+
+    #[test]
+    fn long_vowel_mark_becomes_the_previous_vowel() {
+        let f = Furigana::minimal().unwrap();
+        let out = accent(&f, "コーヒー");
+        assert!(!out.contains('ー'), "{out}");
+        assert_eq!(out.replace('\'', ""), "コオヒイ");
+    }
+
+    #[test]
+    fn very_long_phrase_is_split_with_one_accent_mark_each() {
+        let f = Furigana::minimal().unwrap();
+        let out = accent(&f, &"ア".repeat(450));
+        for phrase in out.split(['/', '、']) {
+            assert!(
+                phrase.chars().count() <= MAX_PHRASE_MORAE + 1,
+                "{}",
+                phrase.len()
+            );
+            assert_eq!(phrase.matches('\'').count(), 1);
+        }
+        assert_eq!(out.matches('ア').count(), 450);
+    }
 
     fn accent(f: &Furigana, input: &str) -> String {
         to_aques_kana(&f.to_accent(input))

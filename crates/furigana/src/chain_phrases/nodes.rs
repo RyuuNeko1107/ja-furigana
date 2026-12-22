@@ -6,6 +6,7 @@ use super::is_kana_char;
 use super::map_pos;
 use super::numerals::numeral_nodes;
 use super::numerals::numeral_run;
+use super::overlapping_spans;
 use super::table::ChainTable;
 use super::table::SplitPart;
 use super::NodeMeta;
@@ -308,6 +309,8 @@ pub(super) fn make_nodes(
     let mut meta: Vec<NodeMeta> = Vec::new();
 
     let mut ti = 0;
+    // 長い数字の連なりを読めなかった時は、 その内側から作り直さない (作り直すと 2 乗以上になる)
+    let mut skip_numerals_until = 0;
     while ti < tokens.len() {
         // naist-jdic で 1 語が複数部品になる語 (ありがとうございました = ありがとう + ございました) は、
         // 続く token の表記をつないで分割表を引く
@@ -323,13 +326,12 @@ pub(super) fn make_nodes(
             continue;
         }
         // 数字 + 助数詞が複数 token に分かれている (漢数字は 1 字ずつ、 2 + 千円 など) 時は、 つないで数字段階を通す
-        if let Some((count, merged)) = numeral_run(tokens, ti, morphs, &spans) {
+        let run = (ti >= skip_numerals_until)
+            .then(|| numeral_run(tokens, ti, morphs, &spans))
+            .flatten();
+        if let Some((count, merged)) = run {
             let (ms_, me_) = (merged.range.start, merged.range.end);
-            let midx: Vec<usize> = spans
-                .iter()
-                .enumerate()
-                .filter_map(|(i, s)| s.and_then(|(a, b)| (a < me_ && b > ms_).then_some(i)))
-                .collect();
+            let midx = overlapping_spans(&spans, ms_, me_);
             let reading = crate::kana::hira_to_kata(&merged.reading);
             let prev_surface = meta.last().map_or("", |m| m.surface.as_str());
             if let Some((ns, ms)) = numeral_nodes(
@@ -347,16 +349,15 @@ pub(super) fn make_nodes(
                 ti += count;
                 continue;
             }
+            if count > 32 {
+                skip_numerals_until = ti + count;
+            }
         }
         let tok = &tokens[ti];
         ti += 1;
         let (ts, te) = (tok.range.start, tok.range.end);
         // この token に重なる形態素 (完全に含まれるもの + 端でまたぐもの)
-        let idx: Vec<usize> = spans
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| s.and_then(|(a, b)| (a < te && b > ts).then_some(i)))
-            .collect();
+        let idx = overlapping_spans(&spans, ts, te);
         let tok_reading = crate::kana::hira_to_kata(&tok.reading);
         let inside = idx
             .iter()

@@ -81,7 +81,11 @@ pub(super) fn align(text: &str, morphs: &[MorphToken]) -> Vec<Option<(usize, usi
     let mut out = Vec::with_capacity(morphs.len());
     for m in morphs {
         match text[cursor..].find(m.surface.as_str()) {
-            Some(off) if off <= 8 => {
+            // 離れた位置に見つかった surface は別物とみなす。 ただし間が空白・改行だけなら正しい位置
+            // (形態素解析は空白を token にしないので、 長い空白の後ろが全部ずれていた)
+            Some(off)
+                if off <= 8 || text[cursor..cursor + off].chars().all(char::is_whitespace) =>
+            {
                 let s = cursor + off;
                 let e = s + m.surface.len();
                 out.push(Some((s, e)));
@@ -91,6 +95,34 @@ pub(super) fn align(text: &str, morphs: &[MorphToken]) -> Vec<Option<(usize, usi
         }
     }
     out
+}
+
+/// `[start, end)` に重なる形態素の番号。 `spans` は `None` を除けば昇順なので二分探索で引く
+/// (token ごとに全部を走査すると、 長い入力で 2 乗になる)
+pub(super) fn overlapping_spans(
+    spans: &[Option<(usize, usize)>],
+    start: usize,
+    end: usize,
+) -> Vec<usize> {
+    let (mut lo, mut hi) = (0, spans.len());
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        match spans[mid..hi]
+            .iter()
+            .enumerate()
+            .find_map(|(i, s)| s.map(|(_, b)| (mid + i, b)))
+        {
+            Some((i, b)) if b <= start => lo = i + 1,
+            _ => hi = mid,
+        }
+    }
+    spans
+        .iter()
+        .enumerate()
+        .skip(lo)
+        .take_while(|(_, s)| s.is_none_or(|(a, _)| a < end))
+        .filter_map(|(i, s)| s.and_then(|(_, b)| (b > start).then_some(i)))
+        .collect()
 }
 
 /// 採択 token 列 + 形態素列から アクセント句を作る。
