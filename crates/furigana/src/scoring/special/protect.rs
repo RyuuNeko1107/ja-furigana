@@ -316,9 +316,8 @@ pub(super) fn ascii_art_runs(input: &str) -> Vec<Range<usize>> {
     if input
         .chars()
         .filter(|&c| is_ascii_art_char(c))
-        .take(6)
-        .count()
-        < 6
+        .nth(5)
+        .is_none()
     {
         return Vec::new();
     }
