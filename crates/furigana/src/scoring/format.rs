@@ -412,7 +412,8 @@ impl MatchCondition {
         write_strs(w, &self.next2_starts_any);
         write_char_type(w, self.prev_char_type);
         write_char_type(w, self.next_char_type);
-        w.u8(u8::from(self.prev_month) | (u8::from(self.next_digit) << 1));
+        w.u8(u8::from(self.prev_month));
+        w.u8(u8::from(self.next_digit));
         write_strs(w, &self.input_contains_any);
     }
 
@@ -427,7 +428,8 @@ impl MatchCondition {
         let next2_starts_any = read_strs(r)?;
         let prev_char_type = read_char_type(r)?;
         let next_char_type = read_char_type(r)?;
-        let flags = r.u8()?;
+        let prev_month = r.u8()? != 0;
+        let next_digit = r.u8()? != 0;
         let input_contains_any = read_strs(r)?;
         Some(Self {
             prev_eq,
@@ -440,8 +442,8 @@ impl MatchCondition {
             next2_starts_any,
             prev_char_type,
             next_char_type,
-            prev_month: flags & 1 != 0,
-            next_digit: flags & 2 != 0,
+            prev_month,
+            next_digit,
             input_contains_any,
         })
     }

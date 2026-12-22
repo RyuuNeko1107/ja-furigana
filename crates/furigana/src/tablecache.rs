@@ -24,7 +24,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// キャッシュ形式の版。 形式を変えたら上げる (古いキャッシュは key が変わって使われなくなる)
-const FORMAT_VERSION: u32 = 2; // 2: 助詞の 複合 は部品が 1 つでも分割表に入れる (0.6.7)
+const FORMAT_VERSION: u32 = 3; // 2: 助詞の 複合 は部品が 1 つでも分割表に入れる (0.6.7) / 3: 辞書本体も持つ
 const MAGIC: &[u8; 4] = b"FGTB";
 const CACHE_DIR: &str = ".furigana-cache";
 
@@ -961,5 +961,66 @@ role = \"jukugo\"
             );
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 文字種の条件 5 種と代替読みを持つ単漢字
+    fn char_type_kanji() -> String {
+        let mut s = String::from(
+            "[meta]\nschema_version = \"2\"\nrole = \"kanji\"\n\n[[kanji]]\nchar = \"日\"\ndefault = \"ヒ\"\n",
+        );
+        for t in ["漢字", "ひらがな", "カタカナ", "英数", "記号"] {
+            s.push_str(&format!(
+                "\n[[kanji.match]]\nprev_char_type = \"{t}\"\nnext_char_type = \"{t}\"\nreading = \"ニチ\"\n"
+            ));
+        }
+        s
+    }
+
+    /// キャッシュのファイルそのものから読む (読めなければ TOML から作り直す経路を通さない)
+    fn read_cached(dirs: &[PathBuf], dir: &Path) -> Dict {
+        let sources = collect_sources_where(dirs, &[], is_dict_source);
+        let bytes = std::fs::read(dict_cache_files(dir).remove(0)).unwrap();
+        let mut r = verify_header(&bytes, &sources).expect("header");
+        Dict::read_from(&mut r).expect("cache body")
+    }
+
+    #[test]
+    fn dict_cache_bytes_alone_restore_the_dictionary() {
+        let d = dict_fixture("dict_bytes");
+        write(&d, "kanji/b.toml", &char_type_kanji());
+        let dirs = vec![d.clone()];
+        let built = load_dict_with(&dirs, &[], true).unwrap();
+        assert_eq!(snapshot(&built), snapshot(&read_cached(&dirs, &d)));
+        // アクセント表は元ファイルに数えない
+        assert_eq!(collect_sources_where(&dirs, &[], is_dict_source).len(), 5);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn dict_cache_is_read_only_when_enabled() {
+        let d = dict_fixture("dict_hit");
+        let dirs = vec![d.clone()];
+        let _ = load_dict_with(&dirs, &[], true).unwrap();
+        // 中身だけ別の辞書にすり替えて、 どちらを読んだかを見分ける
+        let mut other = Dict::new();
+        other.insert("目印", "メジルシ");
+        let sources = collect_sources_where(&dirs, &[], is_dict_source);
+        let mut w = start_bytes(&sources).unwrap();
+        other.write_to(&mut w);
+        std::fs::write(dict_cache_files(&d).remove(0), seal_bytes(w)).unwrap();
+        let cached = load_dict_with(&dirs, &[], true).unwrap();
+        assert_eq!(cached.lookup("目印"), Some("メジルシ"));
+        let plain = load_dict_with(&dirs, &[], false).unwrap();
+        assert_eq!(plain.lookup("目印"), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn check_items_allows_only_what_fits_in_the_rest() {
+        let bytes = [0_u8; 12];
+        let r = Reader::new(&bytes);
+        assert!(r.check_items(3, 4).is_some());
+        assert!(r.check_items(4, 4).is_none());
+        assert!(r.check_items(usize::MAX, 4).is_none());
     }
 }
