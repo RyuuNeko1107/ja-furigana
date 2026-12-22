@@ -176,6 +176,17 @@ impl NumberCandidateProvider {
         rest: &str,
     ) -> Option<(usize, String)> {
         let re = self.counter_kanji_re.as_ref()?;
+        // 数の途中 (一・九六億円 の 九六億円 / 一〇八六億円 の 〇八六億円) からは出さない。
+        // 正規表現より先に見る (後で見ると 位置ごとに数の終わりまで照合し、 長い列で 2 乗になる)
+        let mut before = input[..pos].chars().rev();
+        let prev = before.next();
+        let prev2 = before.next();
+        let is_digit = |c: char| "〇一二三四五六七八九十百千".contains(c);
+        if prev.is_some_and(is_digit)
+            || (matches!(prev, Some('・' | '、' | '．')) && prev2.is_some_and(is_digit))
+        {
+            return None;
+        }
         let caps = at_start(re, rest)?;
         {
             let m_end = caps.get(0).unwrap().end();
@@ -189,16 +200,6 @@ impl NumberCandidateProvider {
             // 算用数字に直せない並び (八億二七〇〇〇万 のような崩れた表記) は候補にしない。
             // read_counter は直せないと漢数字をそのまま読みに使うので、 漢字が読みに残っていた (2026-09-27)
             kansuji_to_arabic(num)?;
-            // 数の途中 (一・九六億円 の 九六億円 / 一〇八六億円 の 〇八六億円) からは出さない
-            let mut before = input[..pos].chars().rev();
-            let prev = before.next();
-            let prev2 = before.next();
-            let is_digit = |c: char| "〇一二三四五六七八九十百千".contains(c);
-            if prev.is_some_and(is_digit)
-                || (matches!(prev, Some('・' | '、' | '．')) && prev2.is_some_and(is_digit))
-            {
-                return None;
-            }
             // 何百 / 何千 の 百 / 千 からは出さない (何 の位置で出す、 上の try_counter_kanji)
             if prev == Some('何') && num.starts_with(['百', '千']) {
                 return None;

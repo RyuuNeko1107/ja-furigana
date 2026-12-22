@@ -55,6 +55,14 @@ impl NumberCandidateProvider {
     ) {
         const DIGITS: &str = "〇一二三四五六七八九";
         const UNITS: &str = "十百千万億";
+        // 列の途中からは出さない。 先に見る (後で見ると 位置ごとに列の終わりまで読み、 長い列で 2 乗になる)
+        if input[..pos]
+            .chars()
+            .next_back()
+            .is_some_and(|c| DIGITS.contains(c) || UNITS.contains(c))
+        {
+            return;
+        }
         let run: String = rest
             .chars()
             .take_while(|&c| DIGITS.contains(c) || UNITS.contains(c))
@@ -65,13 +73,6 @@ impl NumberCandidateProvider {
         }
         // 数の形をした慣用語は形態素解析の読みに任せる (八百万 = やおよろず)
         if matches!(run.as_str(), "八百万") {
-            return;
-        }
-        if input[..pos]
-            .chars()
-            .next_back()
-            .is_some_and(|c| DIGITS.contains(c) || UNITS.contains(c))
-        {
             return;
         }
         let has_unit = chars.iter().any(|&c| UNITS.contains(c));

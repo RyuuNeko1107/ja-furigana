@@ -19,6 +19,18 @@ fn ctx(input: &str) -> ScoringContext<'_> {
 
 // ─── 変異テスト由来の追加 ────────────────────────────────────────────────
 
+/// 前後の文字列を分けて書けるようにする
+fn emoji_reading(
+    run: &str,
+    table: &HashMap<String, crate::rules::emoji::EmojiEntry>,
+    prev_text: &str,
+    after_text: &str,
+) -> Option<String> {
+    let input = format!("{prev_text}{run}{after_text}");
+    let range = prev_text.len()..prev_text.len() + run.len();
+    crate::scoring::special::protect::emoji_reading(&input, range, table)
+}
+
 #[test]
 fn joiner_outside_an_emoji_run_is_not_an_emoji() {
     // ZWJ / VS16 / keycap 記号 / 肌色は、 絵文字の途中でなければ単独で絵文字にならない
