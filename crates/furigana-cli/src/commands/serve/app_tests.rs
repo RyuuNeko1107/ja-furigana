@@ -86,19 +86,25 @@ async fn every_mode_converts_and_the_name_hint_reaches_tts() {
 async fn limited_requests_are_counted_and_still_carry_cors_headers() {
     for trust_proxy in [false, true] {
         let st = state(if trust_proxy { "proxy" } else { "peer" });
+        // 解析器の用意を先に済ませる (遅い CI では最初の変換が 1 秒を超え、 枠が 1 件戻ってしまう)
+        st.furigana.read().await.to_hiragana("a");
         let (url, retain) = start(config(1, 2, trust_proxy), st.clone()).await;
         let client = reqwest::Client::new();
+        // 途中で枠が戻っても落ちないよう、 最初に断られるまで呼ぶ
         let mut last = None;
-        for _ in 0..3 {
-            last = Some(
-                client
-                    .get(format!("{url}/furigana?text=a"))
-                    .header("origin", "http://example.test")
-                    .header("x-forwarded-for", "203.0.113.9")
-                    .send()
-                    .await
-                    .unwrap(),
-            );
+        for _ in 0..20 {
+            let res = client
+                .get(format!("{url}/furigana?text=a"))
+                .header("origin", "http://example.test")
+                .header("x-forwarded-for", "203.0.113.9")
+                .send()
+                .await
+                .unwrap();
+            let limited = res.status() == 429;
+            last = Some(res);
+            if limited {
+                break;
+            }
         }
         let last = last.unwrap();
         assert_eq!(last.status(), 429);
