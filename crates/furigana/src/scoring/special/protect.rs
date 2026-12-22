@@ -102,6 +102,13 @@ fn bare_kaomoji_boundary_ok(input: &str, range: &Range<usize>) -> bool {
     if input[range.end..].starts_with("シャツ") {
         return false;
     }
+    // 「担当:P」 「役割:D」 のように漢字の直後の `:英字` は区切り
+    if matches!(first, ':' | '：')
+        && m.ends_with(['D', 'P', 'p'])
+        && prev.is_some_and(crate::char_class::is_kanji_char)
+    {
+        return false;
+    }
     !prev.is_some_and(|c| word(c) || c == ':') && !next.is_some_and(word)
 }
 
@@ -116,6 +123,12 @@ fn is_kaomoji_inner(inner: &str) -> bool {
         && matches!(t[1], '-' | '.' | '_' | 'ー' | '・')
     {
         return true;
+    }
+    // 添え字の式 (a_1) / (x^2) は顔ではない (o_0 は顔)
+    if matches!(t.as_slice(), [v, '_' | '^', d] | [v, '_' | '^', d, _]
+        if v.is_ascii_alphabetic() && !matches!(v, 'o' | 'O') && d.is_ascii_digit())
+    {
+        return false;
     }
     // 括弧のない顔文字の形そのもの ((T-T) / (;_;) / (XD))
     if BARE_KAOMOJI_RE

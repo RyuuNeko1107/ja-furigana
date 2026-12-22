@@ -203,6 +203,8 @@ impl Dict {
         }
 
         // hoist 候補を適用 (= explicit entry を上書きしない gap 埋めのみ)。
+        // `entries` は HashMap なので、 並べ直して起動ごとに同じ読みが勝つようにする
+        pending_hoist.sort();
         for (surface, reading) in pending_hoist {
             if d.rich.contains_key(surface.as_str()) {
                 continue; // explicit entry (simple / detailed) が既にある → 優先
@@ -419,8 +421,13 @@ impl Dict {
     pub fn merge(&mut self, other: Self) {
         self.unihan.extend(other.unihan);
         self.rich.extend(other.rich);
-        // ★A2 alpha.12: `[[kanji]]` block も merge (= append、 重複 char は両方残るので
-        // 「後勝ち」 ではなく order 依存。 同 char の重複は validate.py で reject 想定)
+        // `[[kanji]]` block も後勝ち (user / overrides が同梱辞書の同じ字を置き換える)。
+        // 引く側は先頭の 1 件だけを使うので、 古い block は取り除く
+        if !other.kanji.is_empty() {
+            let replaced: std::collections::HashSet<&str> =
+                other.kanji.iter().map(|b| b.char.as_str()).collect();
+            self.kanji.retain(|b| !replaced.contains(b.char.as_str()));
+        }
         self.kanji.extend(other.kanji);
         self.name_sei.extend(other.name_sei);
         self.name_mei.extend(other.name_mei);

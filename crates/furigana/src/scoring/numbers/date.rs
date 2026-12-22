@@ -244,7 +244,12 @@ impl NumberCandidateProvider {
             } else {
                 (fraction, false)
             }
-        } else if x > 0 && y > 0 && x != y && !(x == 24 && y == 7) && !is_serial_prefix(before) {
+        } else if x > 0
+            && y > 0
+            && x != y
+            && !(x == 24 && (y == 7 || y == 365))
+            && !is_serial_prefix(before)
+        {
             (fraction, false)
         } else {
             return;
