@@ -43,6 +43,22 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
+/// 索引の 1 件 (表層, その entry)
+type IndexedEntry = (Arc<str>, Arc<Entry>);
+
+/// 先頭 char が同じ rich surface 群の索引 ([`Dict::rich_matching_prefix`] 用)。
+///
+/// 位置ごとに引くので、 二分探索 (毎回 `Arc<str>` の指す先を辿る) ではなく、
+/// 「先頭 char → 2 文字目 → surface 群」 の 2 段のハッシュ引きにしてある。
+#[derive(Debug, Default, Clone)]
+struct PrefixBucket {
+    /// 1 字 surface (= 先頭 char そのもの)
+    single: Option<IndexedEntry>,
+    /// 2 文字目が同じ surface 群 (2 字以上の surface。 surface 昇順)。
+    /// entry も一緒に持つので、 列挙のたびに `rich` を引き直さない (ハッシュ引きの省略)。
+    by_second: FxMap<char, Vec<IndexedEntry>>,
+}
+
 /// 単純 HashMap ベースの surface→reading 辞書
 ///
 /// 内部では surface 文字数で `jukugo` (≥2 文字) と `unihan` (1 文字) を分けて保持。
@@ -56,22 +72,6 @@ use std::sync::{Arc, OnceLock};
 /// **メモリ (2026-09-24)**: 旧実装は同じ entry を `jukugo` (表層 → 読み) / `rich` (表層 → Entry) /
 /// `rich_index` (表層のコピー) に 3 重に持ち、 1 件あたり数百 byte 使っていた。 `jukugo` は `rich` と
 /// 常に同内容だったので廃止して `rich` から引き、 `rich` のキーは `Arc<str>` にして index と共有する。
-/// 先頭 char が同じ rich surface 群の索引 ([`Dict::rich_matching_prefix`] 用)。
-///
-/// 位置ごとに引くので、 二分探索 (毎回 `Arc<str>` の指す先を辿る) ではなく、
-/// 「先頭 char → 2 文字目 → surface 群」 の 2 段のハッシュ引きにしてある。
-/// 索引の 1 件 (表層, その entry)
-type IndexedEntry = (Arc<str>, Arc<Entry>);
-
-#[derive(Debug, Default, Clone)]
-struct PrefixBucket {
-    /// 1 字 surface (= 先頭 char そのもの)
-    single: Option<IndexedEntry>,
-    /// 2 文字目が同じ surface 群 (2 字以上の surface。 surface 昇順)。
-    /// entry も一緒に持つので、 列挙のたびに `rich` を引き直さない (ハッシュ引きの省略)。
-    by_second: FxMap<char, Vec<IndexedEntry>>,
-}
-
 #[derive(Debug, Default, Clone)]
 pub struct Dict {
     /// 単漢字フォールバック (surface = 1 文字)、 default reading のみ保持

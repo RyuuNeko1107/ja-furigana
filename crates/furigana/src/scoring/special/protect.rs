@@ -488,10 +488,8 @@ pub fn extract_protected_tokens(input: &str) -> Vec<ProtectedToken> {
                 | '：'
         )
     });
-    for m in BARE_KAOMOJI_RE
-        .find_iter(input)
-        .filter(|_| may_have_bare_kaomoji)
-    {
+    let bare_kaomoji = may_have_bare_kaomoji.then(|| BARE_KAOMOJI_RE.find_iter(input));
+    for m in bare_kaomoji.into_iter().flatten() {
         let range = m.range();
         if tokens
             .iter()
