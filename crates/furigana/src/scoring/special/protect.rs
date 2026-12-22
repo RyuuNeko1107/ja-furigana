@@ -637,16 +637,19 @@ pub(super) fn emoji_clusters(run: &str) -> Vec<&str> {
 ///   4. 行末に同じ絵文字がもう一度付いていない (`🐸…🐸` の挟み装飾)
 /// - 載っていない cluster は表記のまま。 表が空・1 つも読みに変わらなかった時は `None` (= 全体を表記のまま)
 pub(super) fn emoji_reading(
-    run: &str,
+    input: &str,
+    range: std::ops::Range<usize>,
     table: &HashMap<String, crate::rules::emoji::EmojiEntry>,
-    prev_text: &str,
-    after_text: &str,
 ) -> Option<String> {
     if table.is_empty() {
         return None;
     }
-    // 文脈で変わる読み (match の input_contains_any) に使う文全体
-    let input = format!("{prev_text}{run}{after_text}");
+    // 絵文字の数だけ呼ばれるので、 入力全体はコピーしない
+    let (prev_text, run, after_text) = (
+        &input[..range.start],
+        &input[range.clone()],
+        &input[range.end..],
+    );
     let next = after_text.chars().next();
     let particle_follows = next.is_some_and(|c| "をがはのにでともへや".contains(c));
     // 語が続く (かな・漢字・カタカナ)。 数字・英字・記号・空白・文末は装飾とみなす
@@ -699,8 +702,6 @@ pub(super) fn emoji_reading(
     ]
     .iter()
     .any(|e| prev_text.ends_with(e));
-    let prev_hira = crate::kana::kata_to_hira(prev_text);
-    let after_hira = crate::kana::kata_to_hira(after_text);
     let tail = after_text.trim_end();
     let clusters = emoji_clusters(run);
     let last = clusters.len().saturating_sub(1);
@@ -717,7 +718,7 @@ pub(super) fn emoji_reading(
         // 文脈で変わる読み (上から見て最初に当たったもの。 空なら読まない)。 連なりの途中の絵文字は前後が絵文字なので文脈を持たない
         let cprev = if i == 0 { prev_text } else { "\u{E000}" };
         let cafter = if i == last { after_text } else { "\u{E000}" };
-        if let Some(r) = entry.matched(cprev, cafter, &input) {
+        if let Some(r) = entry.matched(cprev, cafter, input) {
             any = true;
             out.push_str(r.strip_prefix('!').unwrap_or(r));
             continue;
@@ -749,8 +750,13 @@ pub(super) fn emoji_reading(
             .collect();
         // 連なりの先頭は直前の語、 末尾は直後の語と同じなら装飾 (ねこ🐱 / 🦀蟹座)
         let duplicates_neighbour = (i == 0
-            && words.iter().any(|w| prev_hira.ends_with(w.as_str())))
-            || (i == last && words.iter().any(|w| after_hira.starts_with(w.as_str())));
+            && words
+                .iter()
+                .any(|w| same_chars_as_hira(prev_text.chars().rev(), w.chars().rev())))
+            || (i == last
+                && words
+                    .iter()
+                    .any(|w| same_chars_as_hira(after_text.chars(), w.chars())));
         // 行末に同じ絵文字がもう一度ある挟み装飾 (🐸…🐸)
         let paired = i == last && !tail.is_empty() && tail.ends_with(cluster);
         let in_sentence =
@@ -763,6 +769,14 @@ pub(super) fn emoji_reading(
         }
     }
     any.then_some(out)
+}
+
+/// `text` の並びが、 ひらがなに揃えた上で `word` の並びで始まるか (語の長さだけを見る)
+fn same_chars_as_hira(
+    mut text: impl Iterator<Item = char>,
+    mut word: impl Iterator<Item = char>,
+) -> bool {
+    word.all(|w| text.next().map(crate::kana::kata_char_to_hira) == Some(w))
 }
 
 // ─── ProtectTokenProvider ────────────────────────────────────────────────────
@@ -833,13 +847,10 @@ impl CandidateProvider for ProtectTokenProvider {
                     | ProtectedKind::Entity
                     | ProtectedKind::AsciiArt
                     | ProtectedKind::Markup => "".into(),
-                    ProtectedKind::Emoji => emoji_reading(
-                        surface,
-                        &self.emoji,
-                        &ctx.input[..token.range.start],
-                        &ctx.input[token.range.end..],
-                    )
-                    .map_or_else(|| surface.into(), Into::into),
+                    ProtectedKind::Emoji => {
+                        emoji_reading(ctx.input, token.range.clone(), &self.emoji)
+                            .map_or_else(|| surface.into(), Into::into)
+                    }
                     _ => surface.into(),
                 };
                 out.push(RawCandidate::new(

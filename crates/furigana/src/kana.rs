@@ -42,27 +42,28 @@ pub fn is_kanji_char(c: char) -> bool {
 /// カタカナ→ひらがな
 #[must_use]
 pub fn kata_to_hira(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            let cp = c as u32;
-            if (KATAKANA_START..=KATAKANA_END).contains(&cp) {
-                char::from_u32(cp - KATA_HIRA_OFFSET).unwrap_or(c)
-            } else if c == 'ヴ' {
-                'ゔ'
-            } else if c == 'ヵ' {
-                // ★2026-09-13: カタカナ範囲定数は ン (0x30F3) までなので
-                // ヴ / ヵ / ヶ は個別に対応する。 未対応だと romaji 出力に
-                // カタカナのまま残っていた (実ログ 88 万行で 9 件)。
-                // ★2026-10-18: 小書きの ゕ / ゖ のままだと TTS が読めない (実コメント 300 万行に 265 行。
-                // スヶベ / マイヶル のように ケ の代用が大半) ので、 大きい か / け にする。
-                'か'
-            } else if c == 'ヶ' {
-                'け'
-            } else {
-                c
-            }
-        })
-        .collect()
+    s.chars().map(kata_char_to_hira).collect()
+}
+
+/// [`kata_to_hira`] の 1 文字分
+pub(crate) fn kata_char_to_hira(c: char) -> char {
+    let cp = c as u32;
+    if (KATAKANA_START..=KATAKANA_END).contains(&cp) {
+        char::from_u32(cp - KATA_HIRA_OFFSET).unwrap_or(c)
+    } else if c == 'ヴ' {
+        'ゔ'
+    } else if c == 'ヵ' {
+        // ★2026-09-13: カタカナ範囲定数は ン (0x30F3) までなので
+        // ヴ / ヵ / ヶ は個別に対応する。 未対応だと romaji 出力に
+        // カタカナのまま残っていた (実ログ 88 万行で 9 件)。
+        // ★2026-10-18: 小書きの ゕ / ゖ のままだと TTS が読めない (実コメント 300 万行に 265 行。
+        // スヶベ / マイヶル のように ケ の代用が大半) ので、 大きい か / け にする。
+        'か'
+    } else if c == 'ヶ' {
+        'け'
+    } else {
+        c
+    }
 }
 
 /// UniDic 発音形 (pron) の長音符 「ー」 を 表記読み に正規化する。

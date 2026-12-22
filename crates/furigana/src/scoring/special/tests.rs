@@ -19,6 +19,18 @@ fn ctx(input: &str) -> ScoringContext<'_> {
 
 // ─── 変異テスト由来の追加 ────────────────────────────────────────────────
 
+/// 前後の文字列を分けて書けるようにする
+fn emoji_reading(
+    run: &str,
+    table: &HashMap<String, crate::rules::emoji::EmojiEntry>,
+    prev_text: &str,
+    after_text: &str,
+) -> Option<String> {
+    let input = format!("{prev_text}{run}{after_text}");
+    let range = prev_text.len()..prev_text.len() + run.len();
+    crate::scoring::special::protect::emoji_reading(&input, range, table)
+}
+
 #[test]
 fn joiner_outside_an_emoji_run_is_not_an_emoji() {
     // ZWJ / VS16 / keycap 記号 / 肌色は、 絵文字の途中でなければ単独で絵文字にならない
@@ -1505,4 +1517,15 @@ fn letters_before_digits_only_for_letters_then_digits() {
     assert_eq!(letters_before_digits("5G"), None);
     assert_eq!(letters_before_digits("abc"), None);
     assert_eq!(letters_before_digits("H2A"), None);
+}
+
+#[test]
+fn protect_provider_reads_emoji_from_the_table() {
+    let data: crate::rules::EmojiData = toml::from_str("[entries]\n\"🍣\" = \"!すし\"\n").unwrap();
+    let input = "今日は🍣";
+    let provider = ProtectTokenProvider::with_emoji(input, Arc::new(data.entries));
+    let mut out = Vec::new();
+    provider.candidates_at(&ctx(input), "今日は".len(), &mut out);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].reading, "すし");
 }
