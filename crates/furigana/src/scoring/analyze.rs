@@ -258,7 +258,9 @@ pub fn analyze<'a>(
 
         // dedup by reading (同一 reading の重複を除去、weight 最大を残す)
         alts.sort_by_key(|a| std::cmp::Reverse(a.weight));
-        alts.dedup_by(|a, b| a.reading == b.reading);
+        // 同じ読みは離れていても 1 つにする
+        let mut seen = std::collections::HashSet::new();
+        alts.retain(|a| seen.insert(a.reading.clone()));
 
         if !alts.is_empty() {
             token.ambiguous = true;

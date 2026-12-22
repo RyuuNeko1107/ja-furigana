@@ -1537,3 +1537,19 @@ role = \"loanwords\"
     assert!(err.is_some_and(|e| e.to_string().contains("未知")));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn money_with_scales_and_decimals_and_ratios_are_read_whole() {
+    let f = Furigana::minimal().unwrap();
+    for (input, expected) in [
+        ("¥3万", "さんまんえん"),
+        ("$5億", "ごおくどる"),
+        ("¥1億2000万", "いちおくにせんまんえん"),
+        ("1:100", "いちたいひゃく"),
+    ] {
+        assert_eq!(f.to_hiragana(input), expected, "{input}");
+    }
+    assert!(f.to_hiragana("$1,234.56").ends_with("どる"));
+    assert!(!f.to_hiragana("(x_1)").is_empty());
+    assert!(f.to_hiragana("役割:D").ends_with(":D"));
+}

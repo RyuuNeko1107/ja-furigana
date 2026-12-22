@@ -4,6 +4,7 @@ use super::count_mora;
 use super::nodes::expand_morph;
 use super::nodes::new_node;
 use super::nodes::take_mora;
+use super::overlapping_spans;
 use super::table::ChainTable;
 use super::NodeMeta;
 use crate::accent_chain::{MeishiKind, Node, Pos};
@@ -67,15 +68,7 @@ pub(super) fn numeral_run(
     morphs: &[MorphToken],
     spans: &[Option<(usize, usize)>],
 ) -> Option<(usize, Token)> {
-    let overlapping = |tok: &Token| -> Vec<usize> {
-        spans
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| {
-                s.and_then(|(a, b)| (a < tok.range.end && b > tok.range.start).then_some(i))
-            })
-            .collect()
-    };
+    let overlapping = |tok: &Token| overlapping_spans(spans, tok.range.start, tok.range.end);
     let inside = |tok: &Token, idx: &[usize]| {
         idx.iter()
             .all(|&i| spans[i].is_some_and(|(a, b)| a >= tok.range.start && b <= tok.range.end))

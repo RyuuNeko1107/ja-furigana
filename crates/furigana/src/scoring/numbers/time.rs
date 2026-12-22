@@ -90,7 +90,13 @@ impl NumberCandidateProvider {
             let se = caps.get(3).map(|m| m.as_str());
             let in_range =
                 |s: &str, max: u32| normalize_digits(s).parse::<u32>().is_ok_and(|n| n <= max);
-            if in_range(h, 29) && in_range(mo, 59) && se.is_none_or(|s| in_range(s, 59)) {
+            // 分や秒の後ろに数字が続く (縮尺 1:144 / 1:100) のは時刻ではない
+            let more_digits = rest[m_end..].starts_with(is_digit_like_char);
+            if !more_digits
+                && in_range(h, 29)
+                && in_range(mo, 59)
+                && se.is_none_or(|s| in_range(s, 59))
+            {
                 let mut reading = self.read_counter(h, "時");
                 if se.is_some() || normalize_digits(mo) != "00" {
                     reading.push_str(&self.read_counter(mo, "分"));

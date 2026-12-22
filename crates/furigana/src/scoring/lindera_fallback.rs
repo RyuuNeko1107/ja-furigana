@@ -111,6 +111,9 @@ struct EdgeKind {
     verb_stem: bool,
     /// 記号だけの token の 2 文字目以降から足した edge (数 + 助数詞が token の途中で終わった時の継続用)
     symbol_suffix: bool,
+    /// 読みが surface そのもの (途中から足した suffix edge)。 読みの文字列は持たず入力を借りる。
+    /// token の末尾までのコピーを 1 字ごとに持つと、 長いかなの連続で入力長の 2 乗の確保になる
+    surface_reading: bool,
 }
 
 /// 1 字動詞語幹として扱わない字。
@@ -206,6 +209,7 @@ impl LinderaFallbackProvider {
             // reading: Lindera details[7] (= カタカナ)、 無ければ surface fallback
             // (= 記号 / 未知語、 reading = surface で 「読まない」 扱い)
             let kind = EdgeKind {
+                surface_reading: false,
                 is_name: tok.is_person_name,
                 // 送り仮名なしで 1 字になる動詞語幹は一段動詞 (寝る / 出る / 見る) に限られる。
                 // 熟語内の 1 字を動詞と誤判定する例 (逆|走 / 暗|視 / お|得) を避けるため、
@@ -328,7 +332,7 @@ impl LinderaFallbackProvider {
             let Some(surface) = input.get(start..end) else {
                 continue;
             };
-            if surface.chars().count() < 2 {
+            if surface.chars().nth(1).is_none() {
                 continue;
             }
             // % で始まる記号だけの token (「%→」 「%)」 「%/」) は、 2 文字目以降から始まる edge も足す。 Lindera が記号を 1 つにまとめると、
@@ -339,9 +343,10 @@ impl LinderaFallbackProvider {
                     edges.push((
                         sub_start,
                         end,
-                        input[sub_start..end].to_string(),
+                        String::new(),
                         EdgeKind {
                             symbol_suffix: true,
+                            surface_reading: true,
                             ..EdgeKind::default()
                         },
                     ));
@@ -365,7 +370,9 @@ impl LinderaFallbackProvider {
             // 食って 「さんじゅうごてんめさそう」 になる (★2026-09-11 A/B で検出)。
             // dict entry の継続に要るのは 「entry が途中で終わった次の位置」 なので、
             // tail の 2 文字目以降で足りる (「守り|の」 の の、 「含羞む|で」 の で)。
-            for (offset, ch) in surface[tail_start..].char_indices() {
+            let tail = &surface[tail_start..];
+            let one_char_tail = tail.chars().nth(1).is_none();
+            for (offset, ch) in tail.char_indices() {
                 // tail の先頭は原則 skip (送り仮名を切ると 「35点目指そう」 が
                 // 「35点目 + 指 + そう」 に割れるため)。 例外は 2 つ:
                 //
@@ -375,7 +382,7 @@ impl LinderaFallbackProvider {
                 //    1つ目 + と / 1億円 + か の path が組めず いちつもく / いちおくまど に
                 //    なっていた。 助詞は dict entry の読みに含まれないので、 送り仮名を
                 //    切った時の 「藍染め = あいぞめめ」 型の重複は起きない)
-                let single_particle_tail = surface[tail_start..].chars().count() == 1
+                let single_particle_tail = one_char_tail
                     && matches!(
                         ch,
                         // 'の' は除く: 「100万分の1」 の 分の (分数) を壊す
@@ -391,8 +398,11 @@ impl LinderaFallbackProvider {
                 edges.push((
                     sub_start,
                     end,
-                    input[sub_start..end].to_string(),
-                    EdgeKind::default(),
+                    String::new(),
+                    EdgeKind {
+                        surface_reading: true,
+                        ..EdgeKind::default()
+                    },
                 ));
             }
         }
@@ -480,7 +490,8 @@ impl CandidateProvider for LinderaFallbackProvider {
             .iter()
             .map(|(start, end, reading, kind)| {
                 let surface = &input[*start..*end];
-                let char_count = surface.chars().count();
+                // length は 255 で頭打ちなので、 それより先は数えない
+                let char_count = surface.chars().take(256).count();
                 let length = u8::try_from(char_count).unwrap_or(u8::MAX);
                 // ★alpha.20: 「2 字以上 + 全 char 漢字」 の surface に限り band 150 に
                 // 格上げ。 dict 未登録の純漢字熟語 (= 最近 / 風邪 / 海外 等) で 単漢字
@@ -505,8 +516,12 @@ impl CandidateProvider for LinderaFallbackProvider {
                 } else {
                     Score::lindera(length)
                 };
-                RawCandidate::new(reading.as_str(), *start..*end, score)
-                    .with_name_flag(kind.is_name)
+                let reading = if kind.surface_reading {
+                    surface
+                } else {
+                    reading.as_str()
+                };
+                RawCandidate::new(reading, *start..*end, score).with_name_flag(kind.is_name)
             });
         out.extend(found);
     }

@@ -20,9 +20,12 @@
 //! (env `FURIGANA_TOKEN`) が空でない場合のみ必須化。
 //! `/healthz` は常に認証不要。
 
+#[cfg(test)]
+mod app_tests;
 mod auth;
 mod handlers;
 mod metrics;
+mod proxy_ip;
 mod types;
 
 use crate::config::Config;
@@ -138,6 +141,88 @@ pub fn run(args: Args, paths: &Paths, cfg: &Config) -> Result<()> {
         dict_excludes: Arc::new(args.exclude_dict.clone()),
     };
 
+    let (app, retain_keys) = build_app(cfg, &state)?;
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+
+    rt.block_on(async move {
+        let listener = TcpListener::bind(&bind)
+            .await
+            .map_err(|e| anyhow!("bind {bind} に失敗: {e}"))?;
+        let actual = listener
+            .local_addr()
+            .map(|a| a.to_string())
+            .unwrap_or_else(|_| bind.clone());
+
+        tracing::info!("furigana serving on http://{actual}");
+        if cfg.server.cors_origins.is_empty() {
+            tracing::info!("CORS: 全オリジン許可 ([server].cors_origins が空)");
+        }
+        tracing::info!(
+            "レート制限の key: {}",
+            if cfg.rate_limit.trust_proxy_headers {
+                "X-Forwarded-For の右端 / X-Real-IP (無ければ接続元 IP)"
+            } else {
+                "接続元 IP"
+            }
+        );
+        if auth_enabled {
+            tracing::info!("認証 (/furigana): 有効 (X-API-Key または Bearer)");
+        } else {
+            tracing::info!("認証 (/furigana): 無効 (ローカル想定)");
+        }
+        if admin_enabled {
+            tracing::info!("admin (/admin/reload): 有効 (admin_tokens で認証)");
+        } else {
+            tracing::info!("admin (/admin/reload): 無効 ([auth].admin_tokens を設定すると有効化)");
+        }
+
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                retain_keys();
+            }
+        });
+
+        // Unix: SIGHUP で reload (本番運用で `kill -HUP <pid>` で辞書再読込できるように)
+        #[cfg(unix)]
+        spawn_sighup_reload(state.clone());
+
+        // 定期 auto-update: 公開 GitHub Releases を polling して新 tag があれば自動 reload
+        if cfg.auto_update.enabled {
+            spawn_auto_update(state.clone(), cfg.auto_update.clone());
+        } else {
+            tracing::info!(
+                "auto_update: 無効 ([auto_update].enabled = true で起動時に polling task を生やす)"
+            );
+        }
+
+        // tower_governor の PeerIpKeyExtractor が ConnectInfo<SocketAddr> を要求する
+        // ため into_make_service_with_connect_info で peer IP extension を inject。
+        // 未指定だと 500 「Unable To Extract Key!」 になる。
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .map_err(|e| anyhow!("server error: {e}"))?;
+
+        anyhow::Ok(())
+    })?;
+
+    tracing::info!("シャットダウン完了");
+    Ok(())
+}
+
+/// 使われなくなったレート制限の key を捨てる処理
+type RetainKeys = Box<dyn Fn() + Send>;
+
+/// route と layer を組み立てる
+fn build_app(cfg: &Config, state: &AppState) -> Result<(Router, RetainKeys)> {
     let cors = build_cors(cfg);
 
     // ─── セキュリティ: HTTP body 上限 + rate limit ───
@@ -159,30 +244,43 @@ pub fn run(args: Args, paths: &Paths, cfg: &Config) -> Result<()> {
     const REQUEST_TIMEOUT_SECS: u64 = 30;
     // key は既定で接続元 IP。 リバースプロキシ配下では全員が同じ IP になるので、
     // `trust_proxy_headers = true` で X-Forwarded-For / X-Real-IP / Forwarded を使う。
+    // tower_governor の `per_second(n)` は 「n 秒ごとに 1 件」 なので、 1 秒あたり n 件は間隔で渡す
+    if cfg.rate_limit.per_second == 0 {
+        return Err(anyhow!("[rate_limit].per_second は 1 以上にしてください"));
+    }
+    let refill_nanos = (1_000_000_000 / cfg.rate_limit.per_second).max(1);
     let governor_conf = std::sync::Arc::new(
         GovernorConfigBuilder::default()
-            .per_second(cfg.rate_limit.per_second)
+            .per_nanosecond(refill_nanos)
             .burst_size(cfg.rate_limit.burst_size)
             .finish()
             .ok_or_else(|| anyhow!("governor config 構築失敗"))?,
     );
     let governor_layer = GovernorLayer {
-        config: governor_conf,
+        config: governor_conf.clone(),
     };
-    let proxy_governor_layer = if cfg.rate_limit.trust_proxy_headers {
-        use tower_governor::key_extractor::SmartIpKeyExtractor;
-        Some(GovernorLayer {
-            config: std::sync::Arc::new(
-                GovernorConfigBuilder::default()
-                    .key_extractor(SmartIpKeyExtractor)
-                    .per_second(cfg.rate_limit.per_second)
-                    .burst_size(cfg.rate_limit.burst_size)
-                    .finish()
-                    .ok_or_else(|| anyhow!("governor config 構築失敗"))?,
-            ),
-        })
+    let proxy_governor_conf = if cfg.rate_limit.trust_proxy_headers {
+        Some(std::sync::Arc::new(
+            GovernorConfigBuilder::default()
+                .key_extractor(proxy_ip::ProxyIpKeyExtractor)
+                .per_nanosecond(refill_nanos)
+                .burst_size(cfg.rate_limit.burst_size)
+                .finish()
+                .ok_or_else(|| anyhow!("governor config 構築失敗"))?,
+        ))
     } else {
         None
+    };
+    let proxy_governor_layer = proxy_governor_conf
+        .clone()
+        .map(|config| GovernorLayer { config });
+    // 使われなくなった key は定期的に捨てる (捨てないと送信元の数だけメモリが増え続ける)
+    let retain_keys: RetainKeys = if let Some(conf) = &proxy_governor_conf {
+        let limiter = conf.limiter().clone();
+        Box::new(move || limiter.retain_recent())
+    } else {
+        let limiter = governor_conf.limiter().clone();
+        Box::new(move || limiter.retain_recent())
     };
 
     let furigana_routes = Router::new()
@@ -245,84 +343,24 @@ pub fn run(args: Args, paths: &Paths, cfg: &Config) -> Result<()> {
         .merge(admin_routes)
         .route("/healthz", get(healthz))
         .route("/metrics", get(metrics_handler))
-        .layer(cors)
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,
             std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS),
-        ))
-        .layer(log_429);
-    let app = match proxy_governor_layer {
-        Some(layer) => base.layer(layer).layer(trace_layer),
-        None => base.layer(governor_layer).layer(trace_layer),
-    }
-    .with_state(state.clone());
+        ));
+    // 後から足した layer ほど外側。 429 の記録と CORS はレート制限より外に置く
+    // (内側だと 429 が数えられず、 429 応答に CORS ヘッダが付かず、 preflight も枠を使う)
+    let limited = match proxy_governor_layer {
+        Some(layer) => base.layer(layer),
+        None => base.layer(governor_layer),
+    };
+    let app = limited
+        .layer(log_429)
+        .layer(cors)
+        .layer(trace_layer)
+        .with_state(state.clone());
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-
-    rt.block_on(async move {
-        let listener = TcpListener::bind(&bind)
-            .await
-            .map_err(|e| anyhow!("bind {bind} に失敗: {e}"))?;
-        let actual = listener
-            .local_addr()
-            .map(|a| a.to_string())
-            .unwrap_or_else(|_| bind.clone());
-
-        tracing::info!("furigana serving on http://{actual}");
-        if cfg.server.cors_origins.is_empty() {
-            tracing::info!("CORS: 全オリジン許可 ([server].cors_origins が空)");
-        }
-        tracing::info!(
-            "レート制限の key: {}",
-            if cfg.rate_limit.trust_proxy_headers {
-                "X-Forwarded-For / X-Real-IP / Forwarded (無ければ接続元 IP)"
-            } else {
-                "接続元 IP"
-            }
-        );
-        if auth_enabled {
-            tracing::info!("認証 (/furigana): 有効 (X-API-Key または Bearer)");
-        } else {
-            tracing::info!("認証 (/furigana): 無効 (ローカル想定)");
-        }
-        if admin_enabled {
-            tracing::info!("admin (/admin/reload): 有効 (admin_tokens で認証)");
-        } else {
-            tracing::info!("admin (/admin/reload): 無効 ([auth].admin_tokens を設定すると有効化)");
-        }
-
-        // Unix: SIGHUP で reload (本番運用で `kill -HUP <pid>` で辞書再読込できるように)
-        #[cfg(unix)]
-        spawn_sighup_reload(state.clone());
-
-        // 定期 auto-update: 公開 GitHub Releases を polling して新 tag があれば自動 reload
-        if cfg.auto_update.enabled {
-            spawn_auto_update(state.clone(), cfg.auto_update.clone());
-        } else {
-            tracing::info!(
-                "auto_update: 無効 ([auto_update].enabled = true で起動時に polling task を生やす)"
-            );
-        }
-
-        // tower_governor の PeerIpKeyExtractor が ConnectInfo<SocketAddr> を要求する
-        // ため into_make_service_with_connect_info で peer IP extension を inject。
-        // 未指定だと 500 「Unable To Extract Key!」 になる。
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .map_err(|e| anyhow!("server error: {e}"))?;
-
-        anyhow::Ok(())
-    })?;
-
-    tracing::info!("シャットダウン完了");
-    Ok(())
+    Ok((app, retain_keys))
 }
 
 /// `[auto_update]` の polling task を spawn する。

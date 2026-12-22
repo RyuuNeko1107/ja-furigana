@@ -102,6 +102,13 @@ fn bare_kaomoji_boundary_ok(input: &str, range: &Range<usize>) -> bool {
     if input[range.end..].starts_with("シャツ") {
         return false;
     }
+    // 「担当:P」 「役割:D」 のように漢字の直後の `:英字` は区切り
+    if matches!(first, ':' | '：')
+        && m.ends_with(['D', 'P', 'p'])
+        && prev.is_some_and(crate::char_class::is_kanji_char)
+    {
+        return false;
+    }
     !prev.is_some_and(|c| word(c) || c == ':') && !next.is_some_and(word)
 }
 
@@ -116,6 +123,12 @@ fn is_kaomoji_inner(inner: &str) -> bool {
         && matches!(t[1], '-' | '.' | '_' | 'ー' | '・')
     {
         return true;
+    }
+    // 添え字の式 (a_1) / (x^2) は顔ではない (o_0 は顔)
+    if matches!(t.as_slice(), [v, '_' | '^', d] | [v, '_' | '^', d, _]
+        if v.is_ascii_alphabetic() && !matches!(v, 'o' | 'O') && d.is_ascii_digit())
+    {
+        return false;
     }
     // 括弧のない顔文字の形そのもの ((T-T) / (;_;) / (XD))
     if BARE_KAOMOJI_RE
@@ -312,6 +325,15 @@ pub(super) fn ascii_art_runs(input: &str) -> Vec<Range<usize>> {
             'l' | 'i' | 'j' | 'r' | 'f' | 't' | 'v' | 'V' | 'T' | 'Y' | 'L' | 'I' | '1'
         )
     };
+    // 判定は記号 6 文字以上を要る。 足りない入力 (大半の行) は走査も確保もしない
+    if input
+        .chars()
+        .filter(|&c| is_ascii_art_char(c))
+        .nth(5)
+        .is_none()
+    {
+        return Vec::new();
+    }
     let all: Vec<(usize, char)> = input.char_indices().collect();
     let mut runs = Vec::new();
     let mut start: Option<usize> = None;
@@ -400,7 +422,12 @@ pub fn extract_protected_tokens(input: &str) -> Vec<ProtectedToken> {
     }
 
     // マークアップの記法 (HTML 風タグ / Misskey の MFM)。 URL・メール・文字参照と重なるものは取らない
-    let mut markup: Vec<Range<usize>> = MARKUP_TAG_RE.find_iter(input).map(|m| m.range()).collect();
+    // HTML 風タグは必ず `<` を要る (無い入力 = 大半の行は regex を走らせない)
+    let mut markup: Vec<Range<usize>> = if input.contains('<') {
+        MARKUP_TAG_RE.find_iter(input).map(|m| m.range()).collect()
+    } else {
+        Vec::new()
+    };
     markup.extend(mfm_ranges(input));
     let all_markup = markup.clone();
     for mut range in markup {
@@ -451,7 +478,30 @@ pub fn extract_protected_tokens(input: &str) -> Vec<ProtectedToken> {
     }
 
     // 括弧のない顔文字。 括弧つきの顔文字や URL・メールと重なるものは取らない
-    for m in BARE_KAOMOJI_RE.find_iter(input) {
+    // どの枝も下のどれかの字で始まるか含む (顔の目・口・腕)。 1 つも無い入力は regex を走らせない
+    let may_have_bare_kaomoji = input.contains(|c: char| {
+        matches!(
+            c,
+            '^' | '＾'
+                | '∩'
+                | '='
+                | '＝'
+                | 'T'
+                | 'Ｔ'
+                | ';'
+                | '；'
+                | '>'
+                | '＞'
+                | 'o'
+                | 'O'
+                | 'x'
+                | 'X'
+                | ':'
+                | '：'
+        )
+    });
+    let bare_kaomoji = may_have_bare_kaomoji.then(|| BARE_KAOMOJI_RE.find_iter(input));
+    for m in bare_kaomoji.into_iter().flatten() {
         let range = m.range();
         if tokens
             .iter()

@@ -257,9 +257,15 @@ impl Furigana {
     /// 出力直前に `postprocess.toml` の `mode = "tts"` ルールを適用。
     #[must_use]
     pub fn to_tts(&self, text: &str, opts: &TtsOptions) -> String {
+        self.to_tts_with_hint(text, opts, NameHint::Auto)
+    }
+
+    /// 人名かどうかのヒントを渡す [`Self::to_tts`]
+    #[must_use]
+    pub fn to_tts_with_hint(&self, text: &str, opts: &TtsOptions, hint: NameHint) -> String {
         // hiragana 自体の postprocess はここでは飛ばす (二重適用回避)。
         // 必要なら hiragana 用 postprocess を tts mode で再度書く想定。
-        let mut tokens = self.tokenize(text);
+        let mut tokens = self.tokenize_with_hint(text, hint);
         // 絵文字 / 顔文字パーツを落とす (opts.silence_symbols 次第)
         tts::filter_tokens_for_tts(&mut tokens, opts);
         let hira = tokens_to_hiragana(&tokens);
