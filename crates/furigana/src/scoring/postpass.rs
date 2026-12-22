@@ -24,6 +24,7 @@ use crate::scoring::odoriji::RendakuPass;
 use crate::scoring::paren_reading::ParenReadingPass;
 use crate::scoring::person_names::{NameHint, PersonCues, PersonNamePass};
 use crate::scoring::phonojoin::SokuonJoinPass;
+use crate::scoring::small_kana_join::SmallKanaJoinPass;
 
 /// path 確定後の token 列を in-place で補正する post-pass。
 ///
@@ -53,13 +54,14 @@ pub fn apply_all(
 ) {
     let name_boundary = NameBoundaryPass::new(dict, analyzer);
     let person = PersonNamePass::new(dict, person_cues).with_hint(name_hint);
-    let passes: [&dyn ReadingPostPass; 6] = [
+    let passes: [&dyn ReadingPostPass; 7] = [
         &RendakuPass,
         &HaraSukuPass,
         &name_boundary,
         &person,
         &ParenReadingPass,
         &SokuonJoinPass,
+        &SmallKanaJoinPass,
     ];
     for pass in passes {
         pass.apply(tokens);

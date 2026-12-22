@@ -20,7 +20,11 @@ fn percent_led_symbol_token_gets_suffix_edges() {
     let p = LinderaFallbackProvider::new(&a, input);
     let mut out = Vec::new();
     p.candidates_at(&ctx(input), "55%".len(), &mut out);
-    assert!(out.iter().any(|c| c.range == ("55%".len().."55%→".len())));
+    let edge = out
+        .iter()
+        .find(|c| c.range == ("55%".len().."55%→".len()))
+        .expect("% の直後から始まる edge");
+    assert_eq!(edge.reading, "→", "読みは入力の該当部分そのまま");
     // % で始まらない記号の塊 (顔文字 / 絵文字の続き) は割らない
     let input = "(✨)";
     let p = LinderaFallbackProvider::new(&a, input);

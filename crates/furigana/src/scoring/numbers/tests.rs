@@ -1117,6 +1117,25 @@ fn currency_prefix_reads_number_then_currency_name() {
 }
 
 #[test]
+fn currency_amount_includes_large_units_and_decimals() {
+    let p = provider();
+    for (input, reading) in [
+        ("¥2兆", "ニチョウエン"),
+        ("¥3千万", "サンゼンマンエン"),
+        ("¥3千億", "サンゼンオクエン"),
+        ("¥1.5万", "イチマンゴセンエン"),
+    ] {
+        let cands = p.candidates_vec(&ctx(input), 0);
+        let c = find(&cands, input).unwrap_or_else(|| panic!("{input} の候補"));
+        assert_eq!(c.reading, reading, "{input}");
+    }
+    // 後ろに数字が無い小数点は金額に含めない
+    let cands = p.candidates_vec(&ctx("¥3."), 0);
+    assert!(find(&cands, "¥3").is_some());
+    assert!(find(&cands, "¥3.").is_none());
+}
+
+#[test]
 fn currency_prefix_needs_a_digit_right_after_the_symbol() {
     let p = provider();
     assert!(find(&p.candidates_vec(&ctx("$abc"), 0), "$abc").is_none());
@@ -2592,4 +2611,28 @@ fn slash_fraction_is_not_extended_over_a_following_day_character() {
     // 分数と決めた N/M (1/3日 など) は伸ばさない (日の読みを奪わない)
     assert!(reading_at("1/3日", 0, "1/3日").is_none());
     assert!(reading_at("1/3日", 0, "1/3").is_some());
+}
+
+#[test]
+fn kanji_numbers_are_not_read_from_the_middle_of_a_run() {
+    let p = provider();
+    // 列の途中 (数字の直後 / 位の直後) からは出さない
+    for (input, before) in [("七百七十三です", "七"), ("七百七十三です", "七百")] {
+        let cands = p.candidates_vec(&ctx(input), before.len());
+        assert!(
+            cands.iter().all(|c| c.surface.chars().count() < 2),
+            "{input} の {before} の後ろ"
+        );
+    }
+    // 助数詞つきも同じ (数字の直後 / 区切りを挟んだ数字の直後)
+    for (input, before, surface) in [
+        ("一〇三個目", "一", "〇三個目"),
+        ("十・三個目", "十・", "三個目"),
+    ] {
+        let cands = p.candidates_vec(&ctx(input), before.len());
+        assert!(find(&cands, surface).is_none(), "{input}");
+    }
+    // 区切りの前が数字でなければ出す
+    let cands = p.candidates_vec(&ctx("は、三個目"), "は、".len());
+    assert!(find(&cands, "三個目").is_some());
 }

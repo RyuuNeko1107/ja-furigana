@@ -1151,3 +1151,75 @@ fn make_nodes_prefers_the_token_accent_over_the_lexicon() {
     assert_eq!((nodes[0].accent, meta[0].estimated), (0, true));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn overlapping_spans_matches_a_full_scan() {
+    // 形態素 5 個までの全組合せ (見つからない None / 直前との隙間 0・1 / 長さ 1・2) を総当たりと比べる
+    let shapes = [None, Some((0, 1)), Some((0, 2)), Some((1, 1)), Some((1, 2))];
+    for len in 0..=5_u32 {
+        for code in 0..shapes.len().pow(len) {
+            let (mut code, mut pos) = (code, 0);
+            let spans: Vec<Option<(usize, usize)>> = (0..len)
+                .map(|_| {
+                    let shape = shapes[code % shapes.len()];
+                    code /= shapes.len();
+                    shape.map(|(gap, width)| {
+                        let start = pos + gap;
+                        pos = start + width;
+                        (start, pos)
+                    })
+                })
+                .collect();
+            for start in 0..=pos {
+                for end in start + 1..=pos + 1 {
+                    let expected: Vec<usize> = (0..spans.len())
+                        .filter(|&i| spans[i].is_some_and(|(a, b)| a < end && b > start))
+                        .collect();
+                    let got = super::overlapping_spans(&spans, start, end);
+                    assert_eq!(got, expected, "{spans:?} {start}..{end}");
+                }
+            }
+        }
+    }
+}
+
+/// 「2000円」 を `pairs` 回並べ、 最初の読みだけ拍数が合わないノード列を作り、 数字の連なりとして作られた (連結が指定された) 円 の数を返す。
+fn broken_numeral_run(pairs: usize) -> usize {
+    let (mut text, mut tokens, mut morphs) = (String::new(), Vec::new(), Vec::new());
+    for i in 0..pairs {
+        let reading = if i == 0 {
+            "アアアアアアアア"
+        } else {
+            "ニセン"
+        };
+        for (surface, reading, morph_reading, detail) in
+            [("2000", reading, "", "数"), ("円", "エン", "エン", "接尾")]
+        {
+            let start = text.len();
+            text.push_str(surface);
+            tokens.push(token(surface, reading, start..text.len()));
+            morphs.push(morph(surface, morph_reading, "名詞", detail));
+        }
+    }
+    let lex = AccentLexicon::default();
+    let (nodes, _) = super::nodes::make_nodes(
+        &text,
+        &tokens,
+        &morphs,
+        &lex,
+        &table_of("[words]\n\"円,エン,名詞\" = \"1/2\"\n"),
+    );
+    nodes
+        .iter()
+        .filter(|n| n.surface == "円" && n.chain_flag == Some(true))
+        .count()
+}
+
+#[test]
+fn long_failed_numeral_run_is_not_rebuilt_from_inside() {
+    // 32 token までは、 読めなかった連なりの途中 (2 組目) から作り直す
+    assert_eq!(broken_numeral_run(3), 2);
+    assert_eq!(broken_numeral_run(16), 15);
+    // それより長ければ作り直さない
+    assert_eq!(broken_numeral_run(17), 0);
+}
