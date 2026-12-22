@@ -60,13 +60,16 @@ use std::sync::{Arc, OnceLock};
 ///
 /// 位置ごとに引くので、 二分探索 (毎回 `Arc<str>` の指す先を辿る) ではなく、
 /// 「先頭 char → 2 文字目 → surface 群」 の 2 段のハッシュ引きにしてある。
+/// 索引の 1 件 (表層, その entry)
+type IndexedEntry = (Arc<str>, Arc<Entry>);
+
 #[derive(Debug, Default, Clone)]
 struct PrefixBucket {
     /// 1 字 surface (= 先頭 char そのもの)
-    single: Option<(Arc<str>, Arc<Entry>)>,
+    single: Option<IndexedEntry>,
     /// 2 文字目が同じ surface 群 (2 字以上の surface。 surface 昇順)。
     /// entry も一緒に持つので、 列挙のたびに `rich` を引き直さない (ハッシュ引きの省略)。
-    by_second: FxMap<char, Vec<(Arc<str>, Arc<Entry>)>>,
+    by_second: FxMap<char, Vec<IndexedEntry>>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -497,7 +500,7 @@ impl Dict {
         // 1 字 surface (= 先頭 char 単体) が先、 続けて 先頭 2 文字が一致する surface 群 (昇順)。
         // tail が 1 字なら 1 字 surface のみ対象。
         let single = bucket.and_then(|b| b.single.as_ref());
-        let range: &[(Arc<str>, Arc<Entry>)] = match (bucket, chars.next()) {
+        let range: &[IndexedEntry] = match (bucket, chars.next()) {
             (Some(b), Some(c2)) => b.by_second.get(&c2).map_or(&[], Vec::as_slice),
             _ => &[],
         };
