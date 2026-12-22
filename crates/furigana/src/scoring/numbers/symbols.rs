@@ -14,6 +14,7 @@ use super::context::is_placeholder_shape;
 use super::context::is_trailing_punctuation;
 use super::context::looks_like_dotted_date;
 use super::context::minus_is_sign;
+use super::context::normalize_digits;
 use super::context::postal_digits;
 use super::context::range_is_adjacent_small;
 use super::context::range_marker_in_numeric_context;
@@ -22,13 +23,86 @@ use super::context::DECORATIVE_SHAPES;
 use super::extra_match;
 use super::math;
 use super::patterns::{
-    at_start, DIGIT_RE, PHONE_RE, POSTAL_RE, SLASH_SENTENCE_DATE_RE, SLASH_SENTENCE_FRACTION_RE,
-    VERSION_RE,
+    at_start, PHONE_RE, POSTAL_RE, SLASH_SENTENCE_DATE_RE, SLASH_SENTENCE_FRACTION_RE, VERSION_RE,
 };
 use super::NumberCandidateProvider;
 use crate::numbers::{number_to_katakana, symbol_char_reading};
 use crate::scoring::candidate::RawCandidate;
 use crate::scoring::digit_reading::DigitStyle;
+
+/// 通貨記号の後ろの金額を読む。 戻り値は (消費する byte 数, 位取りのカンマを除いた数)。
+/// 小数と 万 / 億 / 兆 も金額のうち (`$1,234.56` / `¥3万` / `¥1億2000万`)。 数字で始まらなければ `None`
+fn currency_amount(s: &str) -> Option<(usize, String)> {
+    let digit = |c: char| c.is_ascii_digit() || ('０'..='９').contains(&c);
+    let run = |s: &str| s.find(|c: char| !digit(c)).unwrap_or(s.len());
+    // 整数 (位取りのカンマは外す) + 小数
+    let part = |s: &str| -> Option<(usize, String)> {
+        if !s.starts_with(digit) {
+            return None;
+        }
+        let (mut len, mut number) = comma_grouped_number(s).unwrap_or_else(|| {
+            let n = run(s);
+            (n, s[..n].to_string())
+        });
+        if let Some(frac) = s[len..].strip_prefix('.') {
+            let n = run(frac);
+            if n > 0 {
+                number.push('.');
+                number.push_str(&frac[..n]);
+                len += 1 + n;
+            }
+        }
+        Some((len, number))
+    };
+    let (mut len, number) = part(s)?;
+    // 万 / 億 / 兆 が付く金額は値に直して読む (数の読みは 1 つの数だけを受ける)
+    let (mut total, mut pending) = (0_u128, Some(number.clone()));
+    let mut scaled = false;
+    loop {
+        let mut chars = s[len..].chars();
+        let (scale, thousand) = match (chars.next(), chars.next()) {
+            (Some('万'), _) => (10_000_u128, false),
+            (Some('億'), _) => (100_000_000, false),
+            (Some('兆'), _) => (1_000_000_000_000, false),
+            // 千 は 千万 / 千億 の形だけ (「¥3千円」 のような形は扱わない)
+            (Some('千'), Some('万')) => (10_000_000, true),
+            (Some('千'), Some('億')) => (100_000_000_000, true),
+            _ => break,
+        };
+        let Some(value) = pending.take().and_then(|n| scaled_value(&n, scale)) else {
+            break;
+        };
+        total = total.checked_add(value)?;
+        scaled = true;
+        len += if thousand { 2 } else { 1 } * '万'.len_utf8();
+        if let Some((n, digits)) = part(&s[len..]) {
+            pending = Some(digits);
+            len += n;
+        }
+    }
+    if !scaled {
+        return Some((len, number));
+    }
+    if let Some(rest) = pending {
+        total = total.checked_add(scaled_value(&rest, 1)?)?;
+    }
+    Some((len, total.to_string()))
+}
+
+/// `number` (小数可) × `scale` の整数値。 割り切れない小数や大きすぎる数は `None`
+fn scaled_value(number: &str, scale: u128) -> Option<u128> {
+    let number = normalize_digits(number);
+    let (int, frac) = number.split_once('.').unwrap_or((&number, ""));
+    let unit = 10_u128.checked_pow(u32::try_from(frac.len()).ok()?)?;
+    let value = int.parse::<u128>().ok()?.checked_mul(unit)?;
+    let value = if frac.is_empty() {
+        value
+    } else {
+        value.checked_add(frac.parse().ok()?)?
+    };
+    let scaled = value.checked_mul(scale)?;
+    (scaled % unit == 0).then_some(scaled / unit)
+}
 
 impl NumberCandidateProvider {
     /// section 7: 記号 1 文字。 candidates_at から、 数値系を skip する非数値
@@ -166,20 +240,9 @@ impl NumberCandidateProvider {
             _ => return,
         };
         let after = &rest[first_char.len_utf8()..];
-        // 位取りのカンマ (¥1,337 / $12,500) は外して 1 つの数として読む
-        if let Some((len, digits)) = comma_grouped_number(after) {
-            let reading = format!("{}{unit}", number_to_katakana(&digits));
+        if let Some((len, number)) = currency_amount(after) {
+            let reading = format!("{}{unit}", number_to_katakana(&number));
             out.push(self.make_hit(input, pos, first_char.len_utf8() + len, reading));
-            return;
-        }
-        if let Some(m) = at_start(&DIGIT_RE, after) {
-            let whole = m.get(0).unwrap();
-            // 符号付き (¥-5) は扱わない。 数字で始まる時だけ。
-            if !after.starts_with(|c: char| c.is_ascii_digit() || ('０'..='９').contains(&c)) {
-                return;
-            }
-            let reading = format!("{}{unit}", number_to_katakana(whole.as_str()));
-            out.push(self.make_hit(input, pos, first_char.len_utf8() + whole.end(), reading));
         }
     }
 

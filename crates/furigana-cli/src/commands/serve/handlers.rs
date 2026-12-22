@@ -64,9 +64,7 @@ pub(super) async fn furigana_get(
     headers: HeaderMap,
     Query(params): Query<FuriganaParams>,
 ) -> Result<Json<FuriganaResponse>, ApiError> {
-    let f = state.furigana.read().await.clone();
-    let user_agent = ua(&headers);
-    process(f.as_ref(), &params, &state, peer, user_agent.as_deref())
+    convert(state, peer, headers, params).await
 }
 
 /// `POST /furigana` (JSON body)
@@ -76,9 +74,38 @@ pub(super) async fn furigana_post(
     headers: HeaderMap,
     Json(params): Json<FuriganaParams>,
 ) -> Result<Json<FuriganaResponse>, ApiError> {
+    convert(state, peer, headers, params).await
+}
+
+/// 変換は CPU を使う同期処理なので blocking thread で実行する (async worker を塞ぐと
+/// `/healthz` まで止まり、 timeout も効かない)。 同時実行は CPU 数まで
+async fn convert(
+    state: AppState,
+    peer: SocketAddr,
+    headers: HeaderMap,
+    params: FuriganaParams,
+) -> Result<Json<FuriganaResponse>, ApiError> {
+    static SLOTS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    let slots = SLOTS.get_or_init(|| {
+        let n = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
+        std::sync::Arc::new(tokio::sync::Semaphore::new(n))
+    });
+    let internal = |e: String| error(StatusCode::INTERNAL_SERVER_ERROR, e);
+    let permit = slots
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|e| internal(format!("convert failed: {e}")))?;
     let f = state.furigana.read().await.clone();
-    let user_agent = ua(&headers);
-    process(f.as_ref(), &params, &state, peer, user_agent.as_deref())
+    tokio::task::spawn_blocking(move || {
+        // 408 で打ち切られても処理は続くので、 枠は処理が終わるまで持つ
+        let _permit = permit;
+        let user_agent = ua(&headers);
+        process(f.as_ref(), &params, &state, peer, user_agent.as_deref())
+    })
+    .await
+    .map_err(|e| internal(format!("convert failed: {e}")))?
 }
 
 /// `POST /admin/reload` — `<data_dir>` から辞書を再ロードして state を swap
@@ -100,6 +127,9 @@ pub(super) async fn admin_reload(State(state): State<AppState>) -> Result<Json<V
 /// build 自体は CPU bound + I/O 込みなので `spawn_blocking` で逃がす。
 /// 戻り値は新 dict のサイズ。
 pub(super) async fn do_reload(state: &AppState, source: ReloadSource) -> Result<usize, String> {
+    // reload は 1 つずつ (重なると古い方の build が後から上書きしうる)
+    static RELOADING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one_at_a_time = RELOADING.lock().await;
     let old_size = state.furigana.read().await.dict_size();
     let paths = state.paths.clone();
     let estimate_accent = state.estimate_accent;
@@ -128,6 +158,12 @@ pub(super) async fn do_reload(state: &AppState, source: ReloadSource) -> Result<
     .map_err(|e| format!("reload task join error: {e}"))??;
     let new_arc = std::sync::Arc::new(new);
     let dict_size = new_arc.dict_size();
+    // 辞書の dir が消えている / 入れ替えの途中だと、 空でも build は成功する
+    if dict_size < old_size / 2 {
+        return Err(format!(
+            "new dictionary is too small ({dict_size} entries, current {old_size}); kept the current one"
+        ));
+    }
     *state.furigana.write().await = new_arc;
     state.metrics.record_reload(dict_size);
     tracing::info!(
@@ -356,18 +392,15 @@ fn process(
     let t_tokenize_ms = tokens_start.elapsed().as_secs_f64() * 1000.0;
 
     let convert_start = Instant::now();
+    // token から組み立てる出力にも、 lib の to_* と同じ後処理を掛ける
+    let hiragana = || f.postprocess(&furigana::tokens_to_hiragana(&tokens), "hiragana");
+    let romaji = |style| f.postprocess(&furigana::hiragana_to_romaji(&hiragana(), style), "romaji");
     let result = match mode.as_str() {
         "kanji" => text.clone(),
-        "ruby" => furigana::tokens_to_ruby(&tokens),
-        "hiragana" => furigana::tokens_to_hiragana(&tokens),
-        "romaji" => {
-            let hira = furigana::tokens_to_hiragana(&tokens);
-            furigana::hiragana_to_romaji(&hira, RomajiStyle::Hepburn)
-        }
-        "romaji-kunrei" => {
-            let hira = furigana::tokens_to_hiragana(&tokens);
-            furigana::hiragana_to_romaji(&hira, RomajiStyle::Kunrei)
-        }
+        "ruby" => f.postprocess(&furigana::tokens_to_ruby(&tokens), "ruby"),
+        "hiragana" => hiragana(),
+        "romaji" => romaji(RomajiStyle::Hepburn),
+        "romaji-kunrei" => romaji(RomajiStyle::Kunrei),
         _ => {
             // tts (default)
             let opts = TtsOptions::default()
@@ -375,11 +408,9 @@ fn process(
                 .with_long_pause(params.long_pause.clone())
                 .with_keep_period(params.keep_period)
                 .with_silence_symbols(params.silence_symbols);
-            // **Furigana::to_tts をそのまま呼ぶ**。 自前で tokenize → normalize_for_tts を
-            // 組み直すと、 token filter (silence_symbols) や tts 用 postprocess ルールの
-            // 適用漏れが HTTP 経路だけで起きる (実際に両方やらかした)。
-            // tokens は debug 出力 / segments 用にそのまま残す。
-            f.to_tts(&text, &opts)
+            // lib の to_tts をそのまま呼ぶ (自前で組み直すと token filter や
+            // tts 用 postprocess の適用漏れが HTTP 経路だけで起きる)
+            f.to_tts_with_hint(&text, &opts, params.name_hint())
         }
     };
     let t_convert_ms = convert_start.elapsed().as_secs_f64() * 1000.0;

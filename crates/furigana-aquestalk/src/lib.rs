@@ -347,6 +347,37 @@ fn exceeds_phrase_limit(symbols: &str) -> bool {
     false
 }
 
+/// 1 句だけで長すぎる記号列を、 モーラの途中 (`_ク` / `キャ` / 核の `'`) で切らずに分ける。
+fn split_long_phrase(unit: &str, max_len: usize) -> Vec<String> {
+    let mut morae: Vec<String> = Vec::new();
+    for c in unit.chars() {
+        let joins = matches!(
+            c,
+            '\'' | 'ャ' | 'ュ' | 'ョ' | 'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ヮ'
+        );
+        match morae.last_mut() {
+            Some(last) if joins || last == "_" => last.push(c),
+            _ => morae.push(c.to_string()),
+        }
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut used = 0;
+    for mora in morae {
+        let len = mora.chars().count();
+        match parts.last_mut() {
+            Some(part) if used + len <= max_len => {
+                part.push_str(&mora);
+                used += len;
+            }
+            _ => {
+                parts.push(mora);
+                used = len;
+            }
+        }
+    }
+    parts
+}
+
 /// 音声記号列を `max_len` 文字以下の塊へ分割する (逐次合成用)。
 ///
 /// 分割は **アクセント句境界** (`。` / `、` / `/`) でのみ行い、 pause の強い
@@ -396,10 +427,9 @@ pub fn split_for_aquestalk(symbols: &str, max_len: usize) -> Vec<String> {
                 if unit.chars().count() <= max_len {
                     return vec![(unit, sep)];
                 }
-                let chars: Vec<char> = unit.chars().collect();
-                let mut parts: Vec<(String, Option<char>)> = chars
-                    .chunks(max_len)
-                    .map(|c| (c.iter().collect::<String>(), None))
+                let mut parts: Vec<(String, Option<char>)> = split_long_phrase(&unit, max_len)
+                    .into_iter()
+                    .map(|p| (p, None))
                     .collect();
                 if let Some(last) = parts.last_mut() {
                     last.1 = sep;
@@ -451,6 +481,15 @@ pub fn split_for_aquestalk(symbols: &str, max_len: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn long_phrase_is_not_split_inside_a_mora() {
+        let parts = split_long_phrase(&"キャ_ク'".repeat(20), 7);
+        for p in &parts {
+            assert!(p.chars().count() <= 7, "{p}");
+            assert!(!p.starts_with(['ャ', '\'']) && !p.ends_with('_'), "{p}");
+        }
+        assert_eq!(parts.concat(), "キャ_ク'".repeat(20));
+    }
 
     /// 句境界が無い長大入力でも、 各 chunk が max_len 以内に収まること。
     ///

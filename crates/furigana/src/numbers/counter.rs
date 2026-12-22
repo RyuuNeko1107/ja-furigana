@@ -69,7 +69,9 @@ pub fn euphonic_counter_read(
     days: &DaysData,
 ) -> String {
     // 0 (ゼロ/レイ) は連濁・促音化対象外 — 99 を番兵として全ルールから外す
-    let sd = if norm_num(raw_num) == "0" {
+    // 末尾が 0 の小数 (1.0本 → いってんゼロホン) も同じ
+    let normalized = norm_num(raw_num);
+    let sd = if normalized == "0" || (normalized.contains('.') && normalized.ends_with('0')) {
         99
     } else {
         effective_last_digit(raw_num)

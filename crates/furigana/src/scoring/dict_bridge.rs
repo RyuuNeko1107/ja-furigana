@@ -84,7 +84,12 @@ impl<'a> DictBridgeProvider<'a> {
             let char_count = surface.chars().count();
             let length = u8::try_from(char_count).unwrap_or(u8::MAX);
 
-            let mctx = Self::build_match_context(input, pos, end_pos);
+            // 文脈分岐 (match / alternative) の無い entry は文脈を見ない。 前後の語を数える手間を省く
+            let mctx = if entry.matches().is_empty() && entry.alternatives().is_empty() {
+                MatchContext::empty()
+            } else {
+                Self::build_match_context(input, pos, end_pos)
+            };
 
             let band = if char_count == 1 {
                 BAND_KANJI
@@ -131,7 +136,11 @@ impl<'a> DictBridgeProvider<'a> {
         let Some(block) = self.dict.kanji_starting_with(first_char).next() else {
             return false;
         };
-        let mctx = Self::build_match_context(input, pos, end_pos);
+        let mctx = if block.matches.is_empty() && block.alt.is_empty() {
+            MatchContext::empty()
+        } else {
+            Self::build_match_context(input, pos, end_pos)
+        };
         for (reading, weight, hits) in
             resolve_readings(&block.matches, &block.default, &block.alt, &mctx)
         {

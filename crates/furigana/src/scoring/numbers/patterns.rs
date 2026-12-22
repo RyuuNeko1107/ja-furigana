@@ -393,7 +393,12 @@ pub(super) fn at_start<'h>(re: &HeadRegex, hay: &'h str) -> Option<Captures<'h>>
     while !hay.is_char_boundary(end) {
         end -= 1;
     }
-    re.head.captures(&hay[..end])
+    let window = &hay[..end];
+    // 大半の呼び出しは不一致。 captures は組み立てに確保が要るので、 先に is_match で空振りを確かめる
+    if !re.head.is_match(window) {
+        return None;
+    }
+    re.head.captures(window)
 }
 
 /// 読点区切りの漢数字 + 助数詞 (`一、〇〇〇円` / `三、五〇〇円` / `一二、三四五人`)。 法令・判例の金額表記。

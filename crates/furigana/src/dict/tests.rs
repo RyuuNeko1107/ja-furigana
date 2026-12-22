@@ -543,3 +543,26 @@ fn insert_skips_forbidden_char_value() {
     d.insert(huge_surface.clone(), "ヨミ".to_string());
     assert_eq!(d.lookup(&huge_surface), None);
 }
+
+#[test]
+fn rich_iter_lists_every_loaded_entry() {
+    let dir = std::env::temp_dir().join(format!(
+        "furigana_dict_test_{}_rich_iter_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("words.toml"),
+        "[meta]\nschema_version = \"2\"\n\n[entries]\n\"山\" = \"ヤマ\"\n\"山道\" = \"ヤマミチ\"\n",
+    )
+    .unwrap();
+    let d = Dict::from_toml_dir(&dir).unwrap();
+    let mut surfaces: Vec<&str> = d.rich_iter().map(|(k, _)| k).collect();
+    surfaces.sort_unstable();
+    assert_eq!(surfaces, ["山", "山道"]);
+    std::fs::remove_dir_all(&dir).ok();
+}
