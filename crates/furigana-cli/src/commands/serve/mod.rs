@@ -23,6 +23,7 @@
 mod auth;
 mod handlers;
 mod metrics;
+mod proxy_ip;
 mod types;
 
 use crate::config::Config;
@@ -159,30 +160,43 @@ pub fn run(args: Args, paths: &Paths, cfg: &Config) -> Result<()> {
     const REQUEST_TIMEOUT_SECS: u64 = 30;
     // key は既定で接続元 IP。 リバースプロキシ配下では全員が同じ IP になるので、
     // `trust_proxy_headers = true` で X-Forwarded-For / X-Real-IP / Forwarded を使う。
+    // tower_governor の `per_second(n)` は 「n 秒ごとに 1 件」 なので、 1 秒あたり n 件は間隔で渡す
+    if cfg.rate_limit.per_second == 0 {
+        return Err(anyhow!("[rate_limit].per_second は 1 以上にしてください"));
+    }
+    let refill_nanos = (1_000_000_000 / cfg.rate_limit.per_second).max(1);
     let governor_conf = std::sync::Arc::new(
         GovernorConfigBuilder::default()
-            .per_second(cfg.rate_limit.per_second)
+            .per_nanosecond(refill_nanos)
             .burst_size(cfg.rate_limit.burst_size)
             .finish()
             .ok_or_else(|| anyhow!("governor config 構築失敗"))?,
     );
     let governor_layer = GovernorLayer {
-        config: governor_conf,
+        config: governor_conf.clone(),
     };
-    let proxy_governor_layer = if cfg.rate_limit.trust_proxy_headers {
-        use tower_governor::key_extractor::SmartIpKeyExtractor;
-        Some(GovernorLayer {
-            config: std::sync::Arc::new(
-                GovernorConfigBuilder::default()
-                    .key_extractor(SmartIpKeyExtractor)
-                    .per_second(cfg.rate_limit.per_second)
-                    .burst_size(cfg.rate_limit.burst_size)
-                    .finish()
-                    .ok_or_else(|| anyhow!("governor config 構築失敗"))?,
-            ),
-        })
+    let proxy_governor_conf = if cfg.rate_limit.trust_proxy_headers {
+        Some(std::sync::Arc::new(
+            GovernorConfigBuilder::default()
+                .key_extractor(proxy_ip::ProxyIpKeyExtractor)
+                .per_nanosecond(refill_nanos)
+                .burst_size(cfg.rate_limit.burst_size)
+                .finish()
+                .ok_or_else(|| anyhow!("governor config 構築失敗"))?,
+        ))
     } else {
         None
+    };
+    let proxy_governor_layer = proxy_governor_conf
+        .clone()
+        .map(|config| GovernorLayer { config });
+    // 使われなくなった key は定期的に捨てる (捨てないと送信元の数だけメモリが増え続ける)
+    let retain_keys: Box<dyn Fn() + Send> = if let Some(conf) = &proxy_governor_conf {
+        let limiter = conf.limiter().clone();
+        Box::new(move || limiter.retain_recent())
+    } else {
+        let limiter = governor_conf.limiter().clone();
+        Box::new(move || limiter.retain_recent())
     };
 
     let furigana_routes = Router::new()
@@ -245,18 +259,22 @@ pub fn run(args: Args, paths: &Paths, cfg: &Config) -> Result<()> {
         .merge(admin_routes)
         .route("/healthz", get(healthz))
         .route("/metrics", get(metrics_handler))
-        .layer(cors)
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(TimeoutLayer::with_status_code(
             axum::http::StatusCode::REQUEST_TIMEOUT,
             std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS),
-        ))
-        .layer(log_429);
-    let app = match proxy_governor_layer {
-        Some(layer) => base.layer(layer).layer(trace_layer),
-        None => base.layer(governor_layer).layer(trace_layer),
-    }
-    .with_state(state.clone());
+        ));
+    // 後から足した layer ほど外側。 429 の記録と CORS はレート制限より外に置く
+    // (内側だと 429 が数えられず、 429 応答に CORS ヘッダが付かず、 preflight も枠を使う)
+    let limited = match proxy_governor_layer {
+        Some(layer) => base.layer(layer),
+        None => base.layer(governor_layer),
+    };
+    let app = limited
+        .layer(log_429)
+        .layer(cors)
+        .layer(trace_layer)
+        .with_state(state.clone());
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -278,7 +296,7 @@ pub fn run(args: Args, paths: &Paths, cfg: &Config) -> Result<()> {
         tracing::info!(
             "レート制限の key: {}",
             if cfg.rate_limit.trust_proxy_headers {
-                "X-Forwarded-For / X-Real-IP / Forwarded (無ければ接続元 IP)"
+                "X-Forwarded-For の右端 / X-Real-IP (無ければ接続元 IP)"
             } else {
                 "接続元 IP"
             }
@@ -293,6 +311,14 @@ pub fn run(args: Args, paths: &Paths, cfg: &Config) -> Result<()> {
         } else {
             tracing::info!("admin (/admin/reload): 無効 ([auth].admin_tokens を設定すると有効化)");
         }
+
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                retain_keys();
+            }
+        });
 
         // Unix: SIGHUP で reload (本番運用で `kill -HUP <pid>` で辞書再読込できるように)
         #[cfg(unix)]

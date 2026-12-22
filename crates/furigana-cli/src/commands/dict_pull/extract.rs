@@ -8,6 +8,9 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+/// tar の header と padding の分の余裕
+const TAR_OVERHEAD_BYTES: u64 = 64 * 1024 * 1024;
+
 /// テスト用の薄い入口: 検査なしで展開する (入れ替えの挙動の検証用)。
 #[cfg(test)]
 pub(super) fn extract_to(tarball: &[u8], paths: &Paths) -> Result<()> {
@@ -136,7 +139,9 @@ pub(super) fn extract_into(
     user_rel: &Path,
     overrides_rel: &Path,
 ) -> Result<()> {
-    let gz = GzDecoder::new(tarball);
+    // tar の拡張ヘッダ (長い名前 / PAX) は entry のサイズ検査より前に全部読まれるので、
+    // 展開する量そのものにも上限を掛ける
+    let gz = GzDecoder::new(tarball).take(MAX_UNCOMPRESSED_TOTAL + TAR_OVERHEAD_BYTES);
     let mut archive = tar::Archive::new(gz);
     archive.set_preserve_permissions(false);
 
@@ -284,6 +289,30 @@ pub(super) fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
 /// 同時に 2 つの pull (serve の auto_update / `dict pull` / REPL の `:pull`) が走らないようにする。
 /// 取得できるまで待つ。 drop (ファイルを閉じる) で解放される。 前回の中断で残った
 /// 一時ディレクトリ (`.data-new-*` / `.data-old-*`) は、 lock を取った後に掃除する。
+/// 入れ替えの 2 回の rename の間で中断すると `data/` が無く、 旧辞書 (ユーザー辞書を含む) は
+/// `.data-old-*` にある。 掃除で消す前に戻す
+fn restore_interrupted_swap(dir: &Path) -> Result<()> {
+    let data = dir.join("data");
+    if data.exists() {
+        return Ok(());
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for e in rd.flatten() {
+        let old = e.path();
+        let is_backup = e.file_name().to_string_lossy().starts_with(".data-old-");
+        // 中身の無いものは退避前に作った空の置き場
+        if is_backup && fs::read_dir(&old).is_ok_and(|mut r| r.next().is_some()) {
+            fs::rename(&old, &data)
+                .with_context(|| format!("中断した入れ替えの復元失敗: {}", old.display()))?;
+            tracing::warn!("中断していた辞書の入れ替えを元に戻しました");
+            break;
+        }
+    }
+    Ok(())
+}
+
 pub(super) struct PullLock {
     _file: fs::File,
 }
@@ -299,6 +328,7 @@ impl PullLock {
             .with_context(|| format!("lock file を開けない: {}", path.display()))?;
         file.lock()
             .with_context(|| format!("lock の取得失敗: {}", path.display()))?;
+        restore_interrupted_swap(dir)?;
         if let Ok(rd) = fs::read_dir(dir) {
             for e in rd.flatten() {
                 let name = e.file_name();
