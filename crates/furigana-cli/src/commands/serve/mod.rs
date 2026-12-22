@@ -20,6 +20,8 @@
 //! (env `FURIGANA_TOKEN`) が空でない場合のみ必須化。
 //! `/healthz` は常に認証不要。
 
+#[cfg(test)]
+mod app_tests;
 mod auth;
 mod handlers;
 mod metrics;
@@ -139,6 +141,88 @@ pub fn run(args: Args, paths: &Paths, cfg: &Config) -> Result<()> {
         dict_excludes: Arc::new(args.exclude_dict.clone()),
     };
 
+    let (app, retain_keys) = build_app(cfg, &state)?;
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+
+    rt.block_on(async move {
+        let listener = TcpListener::bind(&bind)
+            .await
+            .map_err(|e| anyhow!("bind {bind} に失敗: {e}"))?;
+        let actual = listener
+            .local_addr()
+            .map(|a| a.to_string())
+            .unwrap_or_else(|_| bind.clone());
+
+        tracing::info!("furigana serving on http://{actual}");
+        if cfg.server.cors_origins.is_empty() {
+            tracing::info!("CORS: 全オリジン許可 ([server].cors_origins が空)");
+        }
+        tracing::info!(
+            "レート制限の key: {}",
+            if cfg.rate_limit.trust_proxy_headers {
+                "X-Forwarded-For の右端 / X-Real-IP (無ければ接続元 IP)"
+            } else {
+                "接続元 IP"
+            }
+        );
+        if auth_enabled {
+            tracing::info!("認証 (/furigana): 有効 (X-API-Key または Bearer)");
+        } else {
+            tracing::info!("認証 (/furigana): 無効 (ローカル想定)");
+        }
+        if admin_enabled {
+            tracing::info!("admin (/admin/reload): 有効 (admin_tokens で認証)");
+        } else {
+            tracing::info!("admin (/admin/reload): 無効 ([auth].admin_tokens を設定すると有効化)");
+        }
+
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                retain_keys();
+            }
+        });
+
+        // Unix: SIGHUP で reload (本番運用で `kill -HUP <pid>` で辞書再読込できるように)
+        #[cfg(unix)]
+        spawn_sighup_reload(state.clone());
+
+        // 定期 auto-update: 公開 GitHub Releases を polling して新 tag があれば自動 reload
+        if cfg.auto_update.enabled {
+            spawn_auto_update(state.clone(), cfg.auto_update.clone());
+        } else {
+            tracing::info!(
+                "auto_update: 無効 ([auto_update].enabled = true で起動時に polling task を生やす)"
+            );
+        }
+
+        // tower_governor の PeerIpKeyExtractor が ConnectInfo<SocketAddr> を要求する
+        // ため into_make_service_with_connect_info で peer IP extension を inject。
+        // 未指定だと 500 「Unable To Extract Key!」 になる。
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .map_err(|e| anyhow!("server error: {e}"))?;
+
+        anyhow::Ok(())
+    })?;
+
+    tracing::info!("シャットダウン完了");
+    Ok(())
+}
+
+/// 使われなくなったレート制限の key を捨てる処理
+type RetainKeys = Box<dyn Fn() + Send>;
+
+/// route と layer を組み立てる
+fn build_app(cfg: &Config, state: &AppState) -> Result<(Router, RetainKeys)> {
     let cors = build_cors(cfg);
 
     // ─── セキュリティ: HTTP body 上限 + rate limit ───
@@ -191,7 +275,7 @@ pub fn run(args: Args, paths: &Paths, cfg: &Config) -> Result<()> {
         .clone()
         .map(|config| GovernorLayer { config });
     // 使われなくなった key は定期的に捨てる (捨てないと送信元の数だけメモリが増え続ける)
-    let retain_keys: Box<dyn Fn() + Send> = if let Some(conf) = &proxy_governor_conf {
+    let retain_keys: RetainKeys = if let Some(conf) = &proxy_governor_conf {
         let limiter = conf.limiter().clone();
         Box::new(move || limiter.retain_recent())
     } else {
@@ -276,79 +360,7 @@ pub fn run(args: Args, paths: &Paths, cfg: &Config) -> Result<()> {
         .layer(trace_layer)
         .with_state(state.clone());
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-
-    rt.block_on(async move {
-        let listener = TcpListener::bind(&bind)
-            .await
-            .map_err(|e| anyhow!("bind {bind} に失敗: {e}"))?;
-        let actual = listener
-            .local_addr()
-            .map(|a| a.to_string())
-            .unwrap_or_else(|_| bind.clone());
-
-        tracing::info!("furigana serving on http://{actual}");
-        if cfg.server.cors_origins.is_empty() {
-            tracing::info!("CORS: 全オリジン許可 ([server].cors_origins が空)");
-        }
-        tracing::info!(
-            "レート制限の key: {}",
-            if cfg.rate_limit.trust_proxy_headers {
-                "X-Forwarded-For の右端 / X-Real-IP (無ければ接続元 IP)"
-            } else {
-                "接続元 IP"
-            }
-        );
-        if auth_enabled {
-            tracing::info!("認証 (/furigana): 有効 (X-API-Key または Bearer)");
-        } else {
-            tracing::info!("認証 (/furigana): 無効 (ローカル想定)");
-        }
-        if admin_enabled {
-            tracing::info!("admin (/admin/reload): 有効 (admin_tokens で認証)");
-        } else {
-            tracing::info!("admin (/admin/reload): 無効 ([auth].admin_tokens を設定すると有効化)");
-        }
-
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
-            loop {
-                tick.tick().await;
-                retain_keys();
-            }
-        });
-
-        // Unix: SIGHUP で reload (本番運用で `kill -HUP <pid>` で辞書再読込できるように)
-        #[cfg(unix)]
-        spawn_sighup_reload(state.clone());
-
-        // 定期 auto-update: 公開 GitHub Releases を polling して新 tag があれば自動 reload
-        if cfg.auto_update.enabled {
-            spawn_auto_update(state.clone(), cfg.auto_update.clone());
-        } else {
-            tracing::info!(
-                "auto_update: 無効 ([auto_update].enabled = true で起動時に polling task を生やす)"
-            );
-        }
-
-        // tower_governor の PeerIpKeyExtractor が ConnectInfo<SocketAddr> を要求する
-        // ため into_make_service_with_connect_info で peer IP extension を inject。
-        // 未指定だと 500 「Unable To Extract Key!」 になる。
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .map_err(|e| anyhow!("server error: {e}"))?;
-
-        anyhow::Ok(())
-    })?;
-
-    tracing::info!("シャットダウン完了");
-    Ok(())
+    Ok((app, retain_keys))
 }
 
 /// `[auto_update]` の polling task を spawn する。

@@ -628,3 +628,20 @@ role = \"jukugo\"
     assert!(!p.data_root().join("old.toml").exists());
     fs::remove_dir_all(&p.data_dir).ok();
 }
+
+#[test]
+fn an_interrupted_swap_is_restored_before_cleanup() {
+    let root = temp_paths("restore").data_dir;
+    let old = root.join(".data-old-1-1");
+    std::fs::create_dir_all(root.join(".data-old-0-0")).unwrap();
+    std::fs::create_dir_all(old.join("user")).unwrap();
+    std::fs::write(old.join("user/mine.toml"), "x").unwrap();
+    restore_interrupted_swap(&root).unwrap();
+    assert!(root.join("data/user/mine.toml").exists());
+    // data/ がある時は何もしない
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("stale"), "x").unwrap();
+    restore_interrupted_swap(&root).unwrap();
+    assert!(old.join("stale").exists());
+    std::fs::remove_dir_all(&root).ok();
+}

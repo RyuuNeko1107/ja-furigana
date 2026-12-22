@@ -291,7 +291,7 @@ pub(super) fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
 /// 一時ディレクトリ (`.data-new-*` / `.data-old-*`) は、 lock を取った後に掃除する。
 /// 入れ替えの 2 回の rename の間で中断すると `data/` が無く、 旧辞書 (ユーザー辞書を含む) は
 /// `.data-old-*` にある。 掃除で消す前に戻す
-fn restore_interrupted_swap(dir: &Path) -> Result<()> {
+pub(super) fn restore_interrupted_swap(dir: &Path) -> Result<()> {
     let data = dir.join("data");
     if data.exists() {
         return Ok(());
