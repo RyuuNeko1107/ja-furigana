@@ -87,7 +87,7 @@ async fn limited_requests_are_counted_and_still_carry_cors_headers() {
     for trust_proxy in [false, true] {
         let st = state(if trust_proxy { "proxy" } else { "peer" });
         // 解析器の用意を先に済ませる (遅い CI では最初の変換が 1 秒を超え、 枠が 1 件戻ってしまう)
-        st.furigana.read().await.to_hiragana("a");
+        let _ = st.furigana.read().await.to_hiragana("a");
         let (url, retain) = start(config(1, 2, trust_proxy), st.clone()).await;
         let client = reqwest::Client::new();
         // 途中で枠が戻っても落ちないよう、 最初に断られるまで呼ぶ
