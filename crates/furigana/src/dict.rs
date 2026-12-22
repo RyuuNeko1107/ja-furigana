@@ -63,9 +63,10 @@ use std::sync::{Arc, OnceLock};
 #[derive(Debug, Default, Clone)]
 struct PrefixBucket {
     /// 1 字 surface (= 先頭 char そのもの)
-    single: Option<Arc<str>>,
-    /// 2 文字目が同じ surface 群 (2 字以上の surface。 surface 昇順)
-    by_second: FxMap<char, Vec<Arc<str>>>,
+    single: Option<(Arc<str>, Arc<Entry>)>,
+    /// 2 文字目が同じ surface 群 (2 字以上の surface。 surface 昇順)。
+    /// entry も一緒に持つので、 列挙のたびに `rich` を引き直さない (ハッシュ引きの省略)。
+    by_second: FxMap<char, Vec<(Arc<str>, Arc<Entry>)>>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -76,7 +77,7 @@ pub struct Dict {
     /// 完全 [`Entry`] data (= Simple variant か、 inline / expanded match block 持ち
     /// Detailed variant)。 surface 長で振り分けず全 entry をここに保持。
     /// 熟語 (surface ≥ 2 文字) の default reading もここから引く (旧 `jukugo` map)。
-    rich: FxMap<Arc<str>, Entry>,
+    rich: FxMap<Arc<str>, Arc<Entry>>,
     /// `[[kanji]]` block 配列 (★A2 alpha.12、 `core/kanji/*.toml` の新 format)。
     /// 単漢字単独 default + 文脈分岐 reading を持つ first-class candidate generator、
     /// Smart engine から `kanji_iter()` で walk して `MatchCondition` 評価する想定。
@@ -192,7 +193,7 @@ impl Dict {
                 let default_reading = detail.reading.clone();
                 d.insert(k.clone(), default_reading);
                 d.rich
-                    .insert(Arc::from(k), Entry::Detailed(Box::new(detail)));
+                    .insert(Arc::from(k), Arc::new(Entry::Detailed(Box::new(detail))));
                 continue;
             }
             // 3) その他 (= bool / array / etc) は silent skip
@@ -374,7 +375,7 @@ impl Dict {
         if cs.next().is_none() || cs.next().is_none() {
             return None;
         }
-        self.rich.get(surface).map(Entry::default_reading)
+        self.rich.get(surface).map(|e| e.default_reading())
     }
 
     /// 単漢字辞書 (surface = 1 文字) のみを lookup
@@ -406,7 +407,7 @@ impl Dict {
             self.unihan.insert(s.clone(), r.clone());
         }
         self.rich
-            .insert(Arc::from(s), Entry::Simple(r.into_boxed_str()));
+            .insert(Arc::from(s), Arc::new(Entry::Simple(r.into_boxed_str())));
         // rich を変更したので prefix index を invalidate (= 次の lookup で再 build)。
         self.rich_index = OnceLock::new();
     }
@@ -432,7 +433,7 @@ impl Dict {
     /// Smart engine が `MatchCondition` 評価で文脈分岐 reading を解決する用途。
     #[must_use]
     pub fn lookup_rich(&self, surface: &str) -> Option<&Entry> {
-        self.rich.get(surface)
+        self.rich.get(surface).map(|e| &**e)
     }
 
     /// (surface, `Entry`) ペアを iter 公開 (★A2、 alpha.11)。
@@ -441,7 +442,7 @@ impl Dict {
     /// する用途。 `jukugo_iter` と異なり surface 長の制約なし、 Simple / Detailed
     /// 区別なく全 entry を返す。
     pub fn rich_iter(&self) -> impl Iterator<Item = (&str, &Entry)> {
-        self.rich.iter().map(|(k, v)| (&**k, v))
+        self.rich.iter().map(|(k, v)| (&**k, &**v))
     }
 
     /// `rich` の prefix index を返す (lazy build)。
@@ -451,13 +452,17 @@ impl Dict {
     fn rich_index(&self) -> &FxMap<char, PrefixBucket> {
         self.rich_index.get_or_init(|| {
             let mut m: FxMap<char, PrefixBucket> = FxMap::default();
-            for k in self.rich.keys() {
+            for (k, e) in &self.rich {
                 let mut cs = k.chars();
                 let Some(c1) = cs.next() else { continue };
                 let bucket = m.entry(c1).or_default();
                 match cs.next() {
-                    None => bucket.single = Some(k.clone()),
-                    Some(c2) => bucket.by_second.entry(c2).or_default().push(k.clone()),
+                    None => bucket.single = Some((k.clone(), e.clone())),
+                    Some(c2) => bucket
+                        .by_second
+                        .entry(c2)
+                        .or_default()
+                        .push((k.clone(), e.clone())),
                 }
             }
             // 各群を surface 昇順に sort して列挙順を決定的にする。
@@ -468,7 +473,7 @@ impl Dict {
             // deterministic-runtime 契約 (analyze/accent JSON 含む) を明示的に守る。)
             for bucket in m.values_mut() {
                 for group in bucket.by_second.values_mut() {
-                    group.sort_unstable();
+                    group.sort_unstable_by(|a, b| a.0.cmp(&b.0));
                 }
             }
             m
@@ -492,7 +497,7 @@ impl Dict {
         // 1 字 surface (= 先頭 char 単体) が先、 続けて 先頭 2 文字が一致する surface 群 (昇順)。
         // tail が 1 字なら 1 字 surface のみ対象。
         let single = bucket.and_then(|b| b.single.as_ref());
-        let range: &[Arc<str>] = match (bucket, chars.next()) {
+        let range: &[(Arc<str>, Arc<Entry>)] = match (bucket, chars.next()) {
             (Some(b), Some(c2)) => b.by_second.get(&c2).map_or(&[], Vec::as_slice),
             _ => &[],
         };
@@ -500,7 +505,7 @@ impl Dict {
         single
             .into_iter()
             .chain(range.iter())
-            .filter_map(move |s| self.rich.get(&**s).map(|e| (&**s, e)))
+            .map(|(s, e)| (&**s, &**e))
     }
 
     /// `[[kanji]]` block の prefix index を返す (lazy build)。

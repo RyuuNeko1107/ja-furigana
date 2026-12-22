@@ -312,6 +312,16 @@ pub(super) fn ascii_art_runs(input: &str) -> Vec<Range<usize>> {
             'l' | 'i' | 'j' | 'r' | 'f' | 't' | 'v' | 'V' | 'T' | 'Y' | 'L' | 'I' | '1'
         )
     };
+    // 判定は記号 6 文字以上を要る。 足りない入力 (大半の行) は走査も確保もしない
+    if input
+        .chars()
+        .filter(|&c| is_ascii_art_char(c))
+        .take(6)
+        .count()
+        < 6
+    {
+        return Vec::new();
+    }
     let all: Vec<(usize, char)> = input.char_indices().collect();
     let mut runs = Vec::new();
     let mut start: Option<usize> = None;
@@ -400,7 +410,12 @@ pub fn extract_protected_tokens(input: &str) -> Vec<ProtectedToken> {
     }
 
     // マークアップの記法 (HTML 風タグ / Misskey の MFM)。 URL・メール・文字参照と重なるものは取らない
-    let mut markup: Vec<Range<usize>> = MARKUP_TAG_RE.find_iter(input).map(|m| m.range()).collect();
+    // HTML 風タグは必ず `<` を要る (無い入力 = 大半の行は regex を走らせない)
+    let mut markup: Vec<Range<usize>> = if input.contains('<') {
+        MARKUP_TAG_RE.find_iter(input).map(|m| m.range()).collect()
+    } else {
+        Vec::new()
+    };
     markup.extend(mfm_ranges(input));
     let all_markup = markup.clone();
     for mut range in markup {
@@ -451,7 +466,32 @@ pub fn extract_protected_tokens(input: &str) -> Vec<ProtectedToken> {
     }
 
     // 括弧のない顔文字。 括弧つきの顔文字や URL・メールと重なるものは取らない
-    for m in BARE_KAOMOJI_RE.find_iter(input) {
+    // どの枝も下のどれかの字で始まるか含む (顔の目・口・腕)。 1 つも無い入力は regex を走らせない
+    let may_have_bare_kaomoji = input.contains(|c: char| {
+        matches!(
+            c,
+            '^' | '＾'
+                | '∩'
+                | '='
+                | '＝'
+                | 'T'
+                | 'Ｔ'
+                | ';'
+                | '；'
+                | '>'
+                | '＞'
+                | 'o'
+                | 'O'
+                | 'x'
+                | 'X'
+                | ':'
+                | '：'
+        )
+    });
+    for m in BARE_KAOMOJI_RE
+        .find_iter(input)
+        .filter(|_| may_have_bare_kaomoji)
+    {
         let range = m.range();
         if tokens
             .iter()
