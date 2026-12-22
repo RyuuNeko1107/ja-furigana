@@ -1117,6 +1117,25 @@ fn currency_prefix_reads_number_then_currency_name() {
 }
 
 #[test]
+fn currency_amount_includes_large_units_and_decimals() {
+    let p = provider();
+    for (input, reading) in [
+        ("¥2兆", "ニチョウエン"),
+        ("¥3千万", "サンゼンマンエン"),
+        ("¥3千億", "サンゼンオクエン"),
+        ("¥1.5万", "イチマンゴセンエン"),
+    ] {
+        let cands = p.candidates_vec(&ctx(input), 0);
+        let c = find(&cands, input).unwrap_or_else(|| panic!("{input} の候補"));
+        assert_eq!(c.reading, reading, "{input}");
+    }
+    // 後ろに数字が無い小数点は金額に含めない
+    let cands = p.candidates_vec(&ctx("¥3."), 0);
+    assert!(find(&cands, "¥3").is_some());
+    assert!(find(&cands, "¥3.").is_none());
+}
+
+#[test]
 fn currency_prefix_needs_a_digit_right_after_the_symbol() {
     let p = provider();
     assert!(find(&p.candidates_vec(&ctx("$abc"), 0), "$abc").is_none());
