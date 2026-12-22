@@ -1518,3 +1518,14 @@ fn letters_before_digits_only_for_letters_then_digits() {
     assert_eq!(letters_before_digits("abc"), None);
     assert_eq!(letters_before_digits("H2A"), None);
 }
+
+#[test]
+fn protect_provider_reads_emoji_from_the_table() {
+    let data: crate::rules::EmojiData = toml::from_str("[entries]\n\"🍣\" = \"!すし\"\n").unwrap();
+    let input = "今日は🍣";
+    let provider = ProtectTokenProvider::with_emoji(input, Arc::new(data.entries));
+    let mut out = Vec::new();
+    provider.candidates_at(&ctx(input), "今日は".len(), &mut out);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].reading, "すし");
+}

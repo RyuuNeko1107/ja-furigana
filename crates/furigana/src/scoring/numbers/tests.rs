@@ -2593,3 +2593,27 @@ fn slash_fraction_is_not_extended_over_a_following_day_character() {
     assert!(reading_at("1/3日", 0, "1/3日").is_none());
     assert!(reading_at("1/3日", 0, "1/3").is_some());
 }
+
+#[test]
+fn kanji_numbers_are_not_read_from_the_middle_of_a_run() {
+    let p = provider();
+    // 列の途中 (数字の直後 / 位の直後) からは出さない
+    for (input, before) in [("七百七十三です", "七"), ("七百七十三です", "七百")] {
+        let cands = p.candidates_vec(&ctx(input), before.len());
+        assert!(
+            cands.iter().all(|c| c.surface.chars().count() < 2),
+            "{input} の {before} の後ろ"
+        );
+    }
+    // 助数詞つきも同じ (数字の直後 / 区切りを挟んだ数字の直後)
+    for (input, before, surface) in [
+        ("一〇三個目", "一", "〇三個目"),
+        ("十・三個目", "十・", "三個目"),
+    ] {
+        let cands = p.candidates_vec(&ctx(input), before.len());
+        assert!(find(&cands, surface).is_none(), "{input}");
+    }
+    // 区切りの前が数字でなければ出す
+    let cands = p.candidates_vec(&ctx("は、三個目"), "は、".len());
+    assert!(find(&cands, "三個目").is_some());
+}
