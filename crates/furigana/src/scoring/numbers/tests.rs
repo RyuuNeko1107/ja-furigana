@@ -2636,3 +2636,39 @@ fn kanji_numbers_are_not_read_from_the_middle_of_a_run() {
     let cands = p.candidates_vec(&ctx("は、三個目"), "は、".len());
     assert!(find(&cands, "三個目").is_some());
 }
+
+#[test]
+fn hyphen_between_two_days_is_a_range_only_when_ascending() {
+    let p = provider();
+    let kara = |input: &str| {
+        let pos = input.find(['-', '\u{FF0D}']).unwrap();
+        p.candidates_vec(&ctx(input), pos)
+            .iter()
+            .any(|c| c.reading == "から")
+    };
+    assert!(kara("24日-25日"));
+    assert!(kara("12月24日\u{FF0D}25日"));
+    assert!(kara("1日-31日"));
+    assert!(!kara("25日-24日"));
+    assert!(!kara("24日-24日"));
+    assert!(!kara("24日-32日"));
+    assert!(!kara("24日-25"));
+    assert!(!kara("24日-25円"));
+    // 前が日にちにならない数 (0 日・32 日) は、 後ろが何でも範囲にしない
+    assert!(!kara("0日-1日"));
+    assert!(!kara("32日-4月1日"));
+}
+
+#[test]
+fn postal_mark_right_after_an_opening_bracket_is_one_candidate() {
+    let p = provider();
+    for open in ["(", "\u{FF08}", "\u{3010}"] {
+        let input = format!("{open}〒049-0153");
+        let cands = p.candidates_vec(&ctx(&input), 0);
+        let c = find(&cands, &input).expect("bracket + postal code");
+        assert_eq!(
+            c.reading,
+            format!("{open}ユウビンバンゴウゼロヨンキュウノゼロイチゴサン")
+        );
+    }
+}
