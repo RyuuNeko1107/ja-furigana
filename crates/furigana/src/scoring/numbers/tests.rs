@@ -2654,6 +2654,9 @@ fn hyphen_between_two_days_is_a_range_only_when_ascending() {
     assert!(!kara("24日-32日"));
     assert!(!kara("24日-25"));
     assert!(!kara("24日-25円"));
+    // 前が日にちにならない数 (0 日・32 日) は、 後ろが何でも範囲にしない
+    assert!(!kara("0日-1日"));
+    assert!(!kara("32日-4月1日"));
 }
 
 #[test]
