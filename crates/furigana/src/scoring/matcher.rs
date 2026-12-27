@@ -289,6 +289,7 @@ impl MatchCondition {
 ///
 /// 両端それぞれで、 端の文字と同じ文字種 (カタカナ / 漢字) が外へ続く区間を取り、
 /// その区間が `words` の語だけで切り分けられれば (空を含む) その端は語の切れ目。
+/// 区間が [`MAX_RUN_CHARS`] 字を超える時は切れ目とみなさない。
 fn contains_as_word(full: &str, word: &str, words: &[String]) -> bool {
     let (Some(first), Some(last)) = (word.chars().next(), word.chars().next_back()) else {
         return false;
@@ -300,11 +301,28 @@ fn contains_as_word(full: &str, word: &str, words: &[String]) -> bool {
         .any(|start| {
             let end = start + word.len();
             let before = &full[..start];
-            let run_start = before.trim_end_matches(|c| same_script(first, c)).len();
+            let left = run_bytes(before.chars().rev(), first);
             let after = &full[end..];
-            let run_len = after.len() - after.trim_start_matches(|c| same_script(last, c)).len();
-            splits_into(&before[run_start..], words) && splits_into(&after[..run_len], words)
+            let right = run_bytes(after.chars(), last);
+            left.is_some_and(|n| splits_into(&before[before.len() - n..], words))
+                && right.is_some_and(|n| splits_into(&after[..n], words))
         })
+}
+
+/// 語の外側で調べる区間の上限 (字)。 無いと長い同じ文字種の連続で、 出現のたびに
+/// 全体を読み直して入力長の 2 乗になる。
+const MAX_RUN_CHARS: usize = 32;
+
+/// `chars` の先頭から `edge` と同じ文字種が続く長さ (byte)。 上限を超えたら `None`。
+fn run_bytes(chars: impl Iterator<Item = char>, edge: char) -> Option<usize> {
+    let mut bytes = 0;
+    for (i, c) in chars.take_while(|&c| same_script(edge, c)).enumerate() {
+        if i == MAX_RUN_CHARS {
+            return None;
+        }
+        bytes += c.len_utf8();
+    }
+    Some(bytes)
 }
 
 /// `edge` がカタカナか漢字で、 `c` が同じ文字種か。

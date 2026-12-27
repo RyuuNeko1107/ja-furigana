@@ -437,6 +437,21 @@ fn word_boundary_skips_words_inside_longer_words() {
     ] {
         assert!(!hit(s), "{s}");
     }
+    // 外側の区間は 32 字まで。 どの出現から見ても超える長さでは当てない
+    assert!(hit(&format!("{}ロン", "ツモ".repeat(16))));
+    assert!(hit(&format!("ロン{}", "ツモ".repeat(16))));
+    assert!(!hit(&"ツモ".repeat(70)));
+    // 端の語だけを一覧に残すと、 上限の前後が 1 字の差で分かれる
+    let one = MatchCondition {
+        input_contains_any: vec!["ロン".into(), "ア".into()],
+        word_boundary: true,
+        ..Default::default()
+    };
+    let words = |s: String| contains_as_word(&s, "ロン", &one.input_contains_any);
+    assert!(words(format!("{}ロン", "ア".repeat(32))));
+    assert!(!words(format!("{}ロン", "ア".repeat(33))));
+    assert!(words(format!("ロン{}", "ア".repeat(32))));
+    assert!(!words(format!("ロン{}", "ア".repeat(33))));
 }
 
 #[test]
