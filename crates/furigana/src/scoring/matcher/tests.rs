@@ -417,6 +417,11 @@ fn word_boundary_skips_words_inside_longer_words() {
         "ドラが乗った",
         "ダブル・リーチ",
         "立直した",
+        "ロンー！",
+        "ツモーー！",
+        "リーチー！",
+        "ツモーロン",
+        "えーロン",
         "白の牌を切る",
     ] {
         assert!(hit(s), "{s}");
@@ -425,6 +430,8 @@ fn word_boundary_skips_words_inside_longer_words() {
         "メロン",
         "サロン",
         "ロンドン",
+        "ロンーグ",
+        "メロンー！",
         "ロングヘア",
         "マツモト",
         "アウトリーチ",

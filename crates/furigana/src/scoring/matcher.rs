@@ -290,23 +290,35 @@ impl MatchCondition {
 /// 両端それぞれで、 端の文字と同じ文字種 (カタカナ / 漢字) が外へ続く区間を取り、
 /// その区間が `words` の語だけで切り分けられれば (空を含む) その端は語の切れ目。
 /// 区間が [`MAX_RUN_CHARS`] 字を超える時は切れ目とみなさない。
+/// カタカナの語の直後の長音 (「ロンー！」) と、 区間の中の語の前後の長音は語の伸ばしとして読み飛ばす。
 fn contains_as_word(full: &str, word: &str, words: &[String]) -> bool {
     let (Some(first), Some(last)) = (word.chars().next(), word.chars().next_back()) else {
         return false;
     };
-    // 同じ語が重なって現れる場合も拾うので、 match_indices は使わない
-    full.char_indices()
-        .map(|(start, _)| start)
-        .filter(|&start| full[start..].starts_with(word))
-        .any(|start| {
-            let end = start + word.len();
-            let before = &full[..start];
-            let left = run_bytes(before.chars().rev(), first);
-            let after = &full[end..];
-            let right = run_bytes(after.chars(), last);
-            left.is_some_and(|n| splits_into(&before[before.len() - n..], words))
-                && right.is_some_and(|n| splits_into(&after[..n], words))
-        })
+    // 無い語はここで抜ける (ほとんどの語は文に無い)
+    if !full.contains(word) {
+        return false;
+    }
+    // 同じ語が重なって現れる場合も拾うので、 1 字ずつ進める。 `str::find` で探すのは、
+    // 長い入力で全位置を比べると遅いため
+    let mut from = 0;
+    std::iter::from_fn(|| {
+        let start = from + full[from..].find(word)?;
+        from = start + first.len_utf8();
+        Some(start)
+    })
+    .any(|start| {
+        let end = start + word.len();
+        let before = &full[..start];
+        let left = run_bytes(before.chars().rev(), first);
+        let mut after = &full[end..];
+        if is_katakana_loose_char(last) {
+            after = after.trim_start_matches('ー');
+        }
+        let right = run_bytes(after.chars(), last);
+        left.is_some_and(|n| splits_into(&before[before.len() - n..], words))
+            && right.is_some_and(|n| splits_into(&after[..n], words))
+    })
 }
 
 /// 語の外側で調べる区間の上限 (字)。 無いと長い同じ文字種の連続で、 出現のたびに
@@ -331,10 +343,15 @@ fn same_script(edge: char, c: char) -> bool {
         || (is_kanji_char(edge) && is_kanji_char(c))
 }
 
-/// `s` 全体が `words` の語の並びか (空文字列は true)。
+/// `s` 全体が `words` の語の並びか (空文字列は true)。 語の間と端の長音は数えない。
 fn splits_into(s: &str, words: &[String]) -> bool {
+    if s.is_empty() {
+        return true;
+    }
+    let skip_long = |from: usize| s.len() - s[from..].trim_start_matches('ー').len();
     let mut reachable = vec![false; s.len() + 1];
     reachable[0] = true;
+    reachable[skip_long(0)] = true;
     for i in 0..s.len() {
         if !reachable[i] {
             continue;
@@ -342,6 +359,7 @@ fn splits_into(s: &str, words: &[String]) -> bool {
         for w in words {
             if !w.is_empty() && s[i..].starts_with(w.as_str()) {
                 reachable[i + w.len()] = true;
+                reachable[skip_long(i + w.len())] = true;
             }
         }
     }
