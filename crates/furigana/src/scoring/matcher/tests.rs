@@ -454,11 +454,53 @@ fn word_boundary_skips_words_inside_longer_words() {
         word_boundary: true,
         ..Default::default()
     };
-    let words = |s: String| contains_as_word(&s, "ロン", &one.input_contains_any);
+    let words = |s: String| contains_as_word(&s, "ロン", &one.input_contains_any, None);
     assert!(words(format!("{}ロン", "ア".repeat(32))));
     assert!(!words(format!("{}ロン", "ア".repeat(33))));
     assert!(words(format!("ロン{}", "ア".repeat(32))));
     assert!(!words(format!("ロン{}", "ア".repeat(33))));
+}
+
+#[test]
+fn word_boundary_treats_the_target_as_a_boundary() {
+    let cond = MatchCondition {
+        input_contains_any: ["役満", "立直", "東風", "牌"].map(String::from).to_vec(),
+        word_boundary: true,
+        ..Default::default()
+    };
+    let hit = |s: &str| {
+        let start = s.find("清一色").unwrap();
+        let ctx = MatchContext::empty()
+            .with_full_input(s)
+            .with_target(start, start + "清一色".len());
+        cond.matches_context(&ctx)
+    };
+    for s in [
+        "役満清一色",
+        "清一色役満",
+        "立直清一色",
+        "清一色立直",
+        "役満立直清一色",
+        "清一色立直役満",
+        "牌清一色",
+    ] {
+        assert!(hit(s), "{s}");
+    }
+    for s in [
+        "独立直後の清一色",
+        "関東風清一色",
+        "清一色位牌",
+        "清一色立直後",
+    ] {
+        assert!(!hit(s), "{s}");
+    }
+    // 辞書の判定経路が語の位置を渡している
+    let ctx = crate::scoring::dict_bridge::DictBridgeProvider::build_match_context(
+        "役満清一色",
+        "役満".len(),
+        "役満清一色".len(),
+    );
+    assert!(cond.matches_context(&ctx));
 }
 
 #[test]

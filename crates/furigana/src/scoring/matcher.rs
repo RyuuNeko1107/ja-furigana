@@ -43,6 +43,9 @@ pub struct MatchContext<'a> {
     pub next2_token: Option<&'a str>,
     /// 解析中の **入力文全体** (= `input_contains_any` の判定対象、 None で no match)
     pub full_input: Option<&'a str>,
+    /// 読みを決めている語の `full_input` 内の位置 (byte の開始と終了)。
+    /// `word_boundary` の判定では、 この語との境目も語の切れ目にする
+    pub target: Option<(usize, usize)>,
 }
 
 impl<'a> MatchContext<'a> {
@@ -60,6 +63,7 @@ impl<'a> MatchContext<'a> {
             next_token: None,
             next2_token: None,
             full_input: None,
+            target: None,
         }
     }
 
@@ -71,6 +75,7 @@ impl<'a> MatchContext<'a> {
             next_token: Some(next),
             next2_token: None,
             full_input: None,
+            target: None,
         }
     }
 
@@ -82,6 +87,7 @@ impl<'a> MatchContext<'a> {
             next_token: Some(next),
             next2_token: None,
             full_input: None,
+            target: None,
         }
     }
 
@@ -93,6 +99,7 @@ impl<'a> MatchContext<'a> {
             next_token: next,
             next2_token: next2,
             full_input: None,
+            target: None,
         }
     }
 
@@ -100,6 +107,13 @@ impl<'a> MatchContext<'a> {
     #[must_use]
     pub fn with_full_input(mut self, input: &'a str) -> Self {
         self.full_input = Some(input);
+        self
+    }
+
+    /// 読みを決めている語の位置を付与した context を返す。
+    #[must_use]
+    pub fn with_target(mut self, start: usize, end: usize) -> Self {
+        self.target = Some((start, end));
         self
     }
 }
@@ -270,7 +284,7 @@ impl MatchCondition {
             let words = &self.input_contains_any;
             let found = words.iter().any(|w| {
                 if self.word_boundary {
-                    contains_as_word(full, w, words)
+                    contains_as_word(full, w, words, ctx.target)
                 } else {
                     full.contains(w.as_str())
                 }
@@ -289,9 +303,15 @@ impl MatchCondition {
 ///
 /// 両端それぞれで、 端の文字と同じ文字種 (カタカナ / 漢字) が外へ続く区間を取り、
 /// その区間が `words` の語だけで切り分けられれば (空を含む) その端は語の切れ目。
+/// 読みを決めている語 (`target`) との境目は、 文字種が同じでも切れ目 (「役満清一色」)。
 /// 区間が [`MAX_RUN_CHARS`] 字を超える時は切れ目とみなさない。
 /// カタカナの語の直後の長音 (「ロンー！」) と、 区間の中の語の前後の長音は語の伸ばしとして読み飛ばす。
-fn contains_as_word(full: &str, word: &str, words: &[String]) -> bool {
+fn contains_as_word(
+    full: &str,
+    word: &str,
+    words: &[String],
+    target: Option<(usize, usize)>,
+) -> bool {
     let (Some(first), Some(last)) = (word.chars().next(), word.chars().next_back()) else {
         return false;
     };
@@ -309,9 +329,18 @@ fn contains_as_word(full: &str, word: &str, words: &[String]) -> bool {
     })
     .any(|start| {
         let end = start + word.len();
-        let before = &full[..start];
+        // 区間は読みを決めている語を越えて伸ばさない
+        let lower = match target {
+            Some((_, to)) if to <= start => to,
+            _ => 0,
+        };
+        let upper = match target {
+            Some((from, _)) if from >= end => from,
+            _ => full.len(),
+        };
+        let before = &full[lower..start];
         let left = run_bytes(before.chars().rev(), first);
-        let mut after = &full[end..];
+        let mut after = &full[end..upper];
         if is_katakana_loose_char(last) {
             after = after.trim_start_matches('ー');
         }
