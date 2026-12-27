@@ -24,7 +24,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// キャッシュ形式の版。 形式を変えたら上げる (古いキャッシュは key が変わって使われなくなる)
-const FORMAT_VERSION: u32 = 3; // 2: 助詞の 複合 は部品が 1 つでも分割表に入れる (0.6.7) / 3: 辞書本体も持つ
+const FORMAT_VERSION: u32 = 4; // 2: 助詞の 複合 は部品が 1 つでも分割表に入れる (0.6.7) / 3: 辞書本体も持つ / 4: word_boundary
 const MAGIC: &[u8; 4] = b"FGTB";
 const CACHE_DIR: &str = ".furigana-cache";
 
@@ -786,6 +786,7 @@ next_char_type = \"ひらがな\"
 prev_month = true
 next_digit = true
 input_contains_any = [\"舞台\"]
+word_boundary = true
 
 [[entries.\"上手\".alt]]
 reading = \"ウワテ\"
@@ -882,6 +883,7 @@ role = \"name_mei\"
         assert_eq!(c.next_starts_any, ["る", "っ"]);
         assert!(c.prev_month && c.next_digit);
         assert_eq!(c.input_contains_any, ["舞台"]);
+        assert!(c.word_boundary);
         let _ = std::fs::remove_dir_all(&d);
     }
 

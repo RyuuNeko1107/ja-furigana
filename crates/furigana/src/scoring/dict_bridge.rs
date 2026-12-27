@@ -57,6 +57,7 @@ impl<'a> DictBridgeProvider<'a> {
             if next2.is_empty() { None } else { Some(next2) },
         )
         .with_full_input(input)
+        .with_target(pos, end_pos)
     }
 
     /// entries (`rich`) を emit。 戻り値 = **1 字 surface (= 先頭 char) を emit したか**

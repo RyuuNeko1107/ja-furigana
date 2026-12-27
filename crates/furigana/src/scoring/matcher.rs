@@ -20,7 +20,7 @@
 //! を [`classify_char`] で分類して比較する。 token 不在 (= 文頭 / 文末) や
 //! 分類不能文字の場合は no match。
 
-use crate::char_class::{classify_char, CharType};
+use crate::char_class::{classify_char, is_kanji_char, is_katakana_loose_char, CharType};
 use crate::scoring::candidate::WEIGHT_DEFAULT;
 use crate::scoring::format::{Alternative, MatchBlock, MatchCondition};
 
@@ -43,6 +43,9 @@ pub struct MatchContext<'a> {
     pub next2_token: Option<&'a str>,
     /// 解析中の **入力文全体** (= `input_contains_any` の判定対象、 None で no match)
     pub full_input: Option<&'a str>,
+    /// 読みを決めている語の `full_input` 内の位置 (byte の開始と終了)。
+    /// `word_boundary` の判定では、 この語との境目も語の切れ目にする
+    pub target: Option<(usize, usize)>,
 }
 
 impl<'a> MatchContext<'a> {
@@ -60,6 +63,7 @@ impl<'a> MatchContext<'a> {
             next_token: None,
             next2_token: None,
             full_input: None,
+            target: None,
         }
     }
 
@@ -71,6 +75,7 @@ impl<'a> MatchContext<'a> {
             next_token: Some(next),
             next2_token: None,
             full_input: None,
+            target: None,
         }
     }
 
@@ -82,6 +87,7 @@ impl<'a> MatchContext<'a> {
             next_token: Some(next),
             next2_token: None,
             full_input: None,
+            target: None,
         }
     }
 
@@ -93,6 +99,7 @@ impl<'a> MatchContext<'a> {
             next_token: next,
             next2_token: next2,
             full_input: None,
+            target: None,
         }
     }
 
@@ -100,6 +107,13 @@ impl<'a> MatchContext<'a> {
     #[must_use]
     pub fn with_full_input(mut self, input: &'a str) -> Self {
         self.full_input = Some(input);
+        self
+    }
+
+    /// 読みを決めている語の位置を付与した context を返す。
+    #[must_use]
+    pub fn with_target(mut self, start: usize, end: usize) -> Self {
+        self.target = Some((start, end));
         self
     }
 }
@@ -267,11 +281,15 @@ impl MatchCondition {
         // ─── input_contains_any (= 入力文全体の部分一致、 文スコープ) ───────
         if !self.input_contains_any.is_empty() {
             let full = ctx.full_input?; // 文全体が渡っていない → no match
-            if !self
-                .input_contains_any
-                .iter()
-                .any(|s| full.contains(s.as_str()))
-            {
+            let words = &self.input_contains_any;
+            let found = words.iter().any(|w| {
+                if self.word_boundary {
+                    contains_as_word(full, w, words, ctx.target)
+                } else {
+                    full.contains(w.as_str())
+                }
+            });
+            if !found {
                 return None;
             }
             hits += HIT_WEIGHT_BROAD;
@@ -279,6 +297,102 @@ impl MatchCondition {
 
         Some(hits)
     }
+}
+
+/// `full` に `word` が、 長い語の一部ではない形で現れるか (`word_boundary`)。
+///
+/// 両端それぞれで、 端の文字と同じ文字種 (カタカナ / 漢字) が外へ続く区間を取り、
+/// その区間が `words` の語だけで切り分けられれば (空を含む) その端は語の切れ目。
+/// 読みを決めている語 (`target`) との境目は、 文字種が同じでも切れ目 (「役満清一色」)。
+/// 区間が [`MAX_RUN_CHARS`] 字を超える時は切れ目とみなさない。
+/// カタカナの語の直後の長音 (「ロンー！」) と、 区間の中の語の前後の長音は語の伸ばしとして読み飛ばす。
+fn contains_as_word(
+    full: &str,
+    word: &str,
+    words: &[String],
+    target: Option<(usize, usize)>,
+) -> bool {
+    let (Some(first), Some(last)) = (word.chars().next(), word.chars().next_back()) else {
+        return false;
+    };
+    // 無い語はここで抜ける (ほとんどの語は文に無い)
+    if !full.contains(word) {
+        return false;
+    }
+    // 同じ語が重なって現れる場合も拾うので、 1 字ずつ進める。 `str::find` で探すのは、
+    // 長い入力で全位置を比べると遅いため
+    let mut from = 0;
+    std::iter::from_fn(|| {
+        let start = from + full[from..].find(word)?;
+        from = start + first.len_utf8();
+        Some(start)
+    })
+    .any(|start| {
+        let end = start + word.len();
+        // 区間は読みを決めている語を越えて伸ばさない
+        let lower = match target {
+            Some((_, to)) if to <= start => to,
+            _ => 0,
+        };
+        let upper = match target {
+            Some((from, _)) if from >= end => from,
+            _ => full.len(),
+        };
+        let before = &full[lower..start];
+        let left = run_bytes(before.chars().rev(), first);
+        let mut after = &full[end..upper];
+        if is_katakana_loose_char(last) {
+            after = after.trim_start_matches('ー');
+        }
+        let right = run_bytes(after.chars(), last);
+        left.is_some_and(|n| splits_into(&before[before.len() - n..], words))
+            && right.is_some_and(|n| splits_into(&after[..n], words))
+    })
+}
+
+/// 語の外側で調べる区間の上限 (字)。 無いと長い同じ文字種の連続で、 出現のたびに
+/// 全体を読み直して入力長の 2 乗になる。
+const MAX_RUN_CHARS: usize = 32;
+
+/// `chars` の先頭から `edge` と同じ文字種が続く長さ (byte)。 上限を超えたら `None`。
+fn run_bytes(chars: impl Iterator<Item = char>, edge: char) -> Option<usize> {
+    let mut bytes = 0;
+    for (i, c) in chars.take_while(|&c| same_script(edge, c)).enumerate() {
+        if i == MAX_RUN_CHARS {
+            return None;
+        }
+        bytes += c.len_utf8();
+    }
+    Some(bytes)
+}
+
+/// `edge` がカタカナか漢字で、 `c` が同じ文字種か。
+fn same_script(edge: char, c: char) -> bool {
+    (is_katakana_loose_char(edge) && is_katakana_loose_char(c))
+        || (is_kanji_char(edge) && is_kanji_char(c))
+}
+
+/// `s` 全体が `words` の語の並びか (空文字列は true)。 語の間と端の長音は数えない。
+fn splits_into(s: &str, words: &[String]) -> bool {
+    if s.is_empty() {
+        return true;
+    }
+    let skip_long = |from: usize| s.len() - s[from..].trim_start_matches('ー').len();
+    let mut reachable = vec![false; s.len() + 1];
+    reachable[0] = true;
+    reachable[skip_long(0)] = true;
+    for i in 0..s.len() {
+        if !reachable[i] {
+            continue;
+        }
+        for w in words {
+            if !w.is_empty() && s[i..].starts_with(w.as_str()) {
+                reachable[i + w.len()] = true;
+                reachable[skip_long(i + w.len())] = true;
+            }
+        }
+    }
+    reachable[s.len()]
 }
 
 /// 月名 (一月〜十二月、 1月〜12月、 全角数字含む) で終わるか。
