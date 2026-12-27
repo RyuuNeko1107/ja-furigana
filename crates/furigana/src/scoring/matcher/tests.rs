@@ -399,6 +399,47 @@ fn input_contains_any_combines_with_adjacent_conditions_as_and() {
 }
 
 #[test]
+fn word_boundary_skips_words_inside_longer_words() {
+    let cond = MatchCondition {
+        input_contains_any: ["ロン", "ツモ", "リーチ", "ドラが", "立直", "牌"]
+            .map(String::from)
+            .to_vec(),
+        word_boundary: true,
+        ..Default::default()
+    };
+    let hit = |s: &str| cond.matches_context(&MatchContext::empty().with_full_input(s));
+    for s in [
+        "ロン",
+        "ロン！清一色",
+        "それロンです",
+        "リーチツモ",
+        "メロンだけどロン",
+        "ドラが乗った",
+        "ダブル・リーチ",
+        "立直した",
+        "白の牌を切る",
+    ] {
+        assert!(hit(s), "{s}");
+    }
+    for s in [
+        "メロン",
+        "サロン",
+        "ロンドン",
+        "ロングヘア",
+        "マツモト",
+        "アウトリーチ",
+        "ドラマが始まる",
+        "マンドラが鳴く",
+        "独立直後",
+        "位牌",
+        "金牌を取る",
+        "",
+    ] {
+        assert!(!hit(s), "{s}");
+    }
+}
+
+#[test]
 fn input_contains_any_is_broad_weight() {
     let cond = MatchCondition {
         input_contains_any: vec!["麻雀".into()],

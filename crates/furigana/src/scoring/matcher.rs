@@ -20,7 +20,7 @@
 //! を [`classify_char`] で分類して比較する。 token 不在 (= 文頭 / 文末) や
 //! 分類不能文字の場合は no match。
 
-use crate::char_class::{classify_char, CharType};
+use crate::char_class::{classify_char, is_kanji_char, is_katakana_loose_char, CharType};
 use crate::scoring::candidate::WEIGHT_DEFAULT;
 use crate::scoring::format::{Alternative, MatchBlock, MatchCondition};
 
@@ -267,11 +267,15 @@ impl MatchCondition {
         // ─── input_contains_any (= 入力文全体の部分一致、 文スコープ) ───────
         if !self.input_contains_any.is_empty() {
             let full = ctx.full_input?; // 文全体が渡っていない → no match
-            if !self
-                .input_contains_any
-                .iter()
-                .any(|s| full.contains(s.as_str()))
-            {
+            let words = &self.input_contains_any;
+            let found = words.iter().any(|w| {
+                if self.word_boundary {
+                    contains_as_word(full, w, words)
+                } else {
+                    full.contains(w.as_str())
+                }
+            });
+            if !found {
                 return None;
             }
             hits += HIT_WEIGHT_BROAD;
@@ -279,6 +283,51 @@ impl MatchCondition {
 
         Some(hits)
     }
+}
+
+/// `full` に `word` が、 長い語の一部ではない形で現れるか (`word_boundary`)。
+///
+/// 両端それぞれで、 端の文字と同じ文字種 (カタカナ / 漢字) が外へ続く区間を取り、
+/// その区間が `words` の語だけで切り分けられれば (空を含む) その端は語の切れ目。
+fn contains_as_word(full: &str, word: &str, words: &[String]) -> bool {
+    let (Some(first), Some(last)) = (word.chars().next(), word.chars().next_back()) else {
+        return false;
+    };
+    // 同じ語が重なって現れる場合も拾うので、 match_indices は使わない
+    full.char_indices()
+        .map(|(start, _)| start)
+        .filter(|&start| full[start..].starts_with(word))
+        .any(|start| {
+            let end = start + word.len();
+            let before = &full[..start];
+            let run_start = before.trim_end_matches(|c| same_script(first, c)).len();
+            let after = &full[end..];
+            let run_len = after.len() - after.trim_start_matches(|c| same_script(last, c)).len();
+            splits_into(&before[run_start..], words) && splits_into(&after[..run_len], words)
+        })
+}
+
+/// `edge` がカタカナか漢字で、 `c` が同じ文字種か。
+fn same_script(edge: char, c: char) -> bool {
+    (is_katakana_loose_char(edge) && is_katakana_loose_char(c))
+        || (is_kanji_char(edge) && is_kanji_char(c))
+}
+
+/// `s` 全体が `words` の語の並びか (空文字列は true)。
+fn splits_into(s: &str, words: &[String]) -> bool {
+    let mut reachable = vec![false; s.len() + 1];
+    reachable[0] = true;
+    for i in 0..s.len() {
+        if !reachable[i] {
+            continue;
+        }
+        for w in words {
+            if !w.is_empty() && s[i..].starts_with(w.as_str()) {
+                reachable[i + w.len()] = true;
+            }
+        }
+    }
+    reachable[s.len()]
 }
 
 /// 月名 (一月〜十二月、 1月〜12月、 全角数字含む) で終わるか。

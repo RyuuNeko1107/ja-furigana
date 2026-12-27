@@ -143,6 +143,7 @@ pub struct MatchBlock {
 /// | 文字種 | `prev_char_type` | `next_char_type` | — |
 /// | 述語 | `prev_month` | `next_digit` | — |
 /// | 文スコープ | `input_contains_any` (= 入力文全体の部分一致、 位置非依存) |||
+/// | 文スコープの修飾 | `word_boundary` (= 長い語の一部は数えない) |||
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct MatchCondition {
     // ─── literal 完全一致 ───
@@ -202,6 +203,14 @@ pub struct MatchCondition {
     /// の `full_input` に渡した文字列)。 `full_input` が無い場合は no match。
     #[serde(default)]
     pub input_contains_any: Vec<String>,
+    /// `input_contains_any` の語を、 長い語の一部としては数えない。
+    ///
+    /// 語の端がカタカナ / 漢字の時、 隣に同じ文字種が続いていれば不一致
+    /// (「ロン」 は 「メロン」 に、 「立直」 は 「独立直後」 に当たらない)。 ただし
+    /// 続きが同じ一覧の語だけで切り分けられる時は一致 (「リーチツモ」)。
+    /// 端がひらがな / 数字 / 記号の側は調べない。 単独では条件にならない。
+    #[serde(default)]
+    pub word_boundary: bool,
 }
 
 impl MatchCondition {
@@ -241,6 +250,9 @@ impl MatchCondition {
             parts.push("next_digit".to_string());
         }
         many("input_contains_any", &self.input_contains_any, &mut parts);
+        if self.word_boundary {
+            parts.push("word_boundary".to_string());
+        }
         parts.join(" & ")
     }
 }
@@ -415,6 +427,7 @@ impl MatchCondition {
         w.u8(u8::from(self.prev_month));
         w.u8(u8::from(self.next_digit));
         write_strs(w, &self.input_contains_any);
+        w.u8(u8::from(self.word_boundary));
     }
 
     pub(crate) fn read_from(r: &mut crate::tablecache::Reader) -> Option<Self> {
@@ -431,6 +444,7 @@ impl MatchCondition {
         let prev_month = r.u8()? != 0;
         let next_digit = r.u8()? != 0;
         let input_contains_any = read_strs(r)?;
+        let word_boundary = r.u8()? != 0;
         Some(Self {
             prev_eq,
             prev_eq_any,
@@ -445,6 +459,7 @@ impl MatchCondition {
             prev_month,
             next_digit,
             input_contains_any,
+            word_boundary,
         })
     }
 }
