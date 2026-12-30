@@ -169,6 +169,8 @@ cargo yank --version 0.5.1 ja-furigana-cli
   `license` (cargo-about で copyleft 検知 + NOTICE.md drift) / `audit` (cargo-audit) /
   `corpus` (ja-furigana-dict の回帰 corpus + inline `[[test]]`) / `diff-coverage`
   (変更行 coverage 80% gate) / `mutation-diff` (PR の変更行だけ cargo-mutants)
+- `corpus` は辞書を `ci.yml` の `ref:` の commit に固定して走らせ、 失敗すると CI 全体が失敗する。
+  辞書の新しい corpus を取り込むには `ref:` を上げる PR を出す
 - `nightly.yml`: full mutation (8 shard 並列) + flaky 検出
 - 失敗を放置せず必ず fix。fmt 違反は再 commit、clippy 違反は対応。
 - license job が `about.toml` 未許可の license を検知したら、依存追加時に

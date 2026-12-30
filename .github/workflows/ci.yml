@@ -5,7 +5,7 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
-  workflow_dispatch:    # 手動再実行用 (dict 側 corpus 変更後に CI を再評価する等)
+  workflow_dispatch:    # 手動再実行用
   schedule:
     # 毎週月曜 09:00 JST = 00:00 UTC に security audit を回す
     # (Dependabot の補完: cargo crate の advisory DB に新規エントリが入ったら検知)
@@ -159,13 +159,9 @@ jobs:
     name: Corpus regression (ja-furigana-dict)
     # 辞書 PR で過去に通っていた読みが壊れていないか自動 check。
     # ja-furigana-dict/tests/corpus/should_read.toml の各 case を release binary で
-    # 走らせる。Lindera + IPADIC の build が重いので毎回はやらず、push のみ。
+    # 走らせる。失敗したら CI 全体を失敗にする。
     runs-on: ubuntu-latest
     needs: [test, lint]
-    # corpus は ja-furigana-dict のスナップショット依存で fragile (片方の repo の
-    # commit タイミングで一時的に壊れる)。master が壊れる原因にしないため、
-    # 失敗しても blocking しない (情報通知のみ)。Dependabot PR の merge も妨げない。
-    continue-on-error: true
     steps:
       - name: Checkout ja-furigana
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -176,6 +172,9 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: RyuuNeko1107/ja-furigana-dict
+          # 辞書の版は固定する (辞書側の変更で、 このリポジトリの PR が勝手に落ちないように)。
+          # 読みを意図して変える時は、 先に辞書を直してから、 ここをその commit に上げる
+          ref: 61a0d75999b06b8a46526864d2d5ca43e98f7dfd
           path: ja-furigana-dict
 
       - name: Install Rust toolchain (stable)
@@ -198,7 +197,6 @@ jobs:
         with:
           python-version: "3.12"
 
-      # corpus は ja-furigana-dict 側の master のスナップショットを使う。
       # 配布 (dict pull) を介さず repo 直下の core/ rules/ を flat 配置に変換して
       # `--data-dir` で渡す。
       - name: Stage dict / rules into flat data/ layout
