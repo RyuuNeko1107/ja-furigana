@@ -402,13 +402,12 @@ impl CandidateProvider for NumberCandidateProvider {
                 let after = &rest[first_char.len_utf8()..];
                 if let Some(next) = after.chars().next() {
                     let mut tmp = Vec::new();
-                    self.try_currency_prefix(
-                        input,
-                        pos + first_char.len_utf8(),
-                        after,
-                        next,
-                        &mut tmp,
-                    );
+                    let next_pos = pos + first_char.len_utf8();
+                    self.try_currency_prefix(input, next_pos, after, next, &mut tmp);
+                    // (〒049-0153) も 「(〒」 が 1 つの記号 token になる
+                    if next == '〒' {
+                        self.try_postal_mark(input, next_pos, after, &mut tmp);
+                    }
                     for c in tmp {
                         let end = c.range.end - pos;
                         let reading = format!("{first_char}{}", c.reading);

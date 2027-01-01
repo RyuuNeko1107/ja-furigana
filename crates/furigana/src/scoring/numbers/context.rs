@@ -177,9 +177,10 @@ pub(super) fn hyphen_is_date_range(input: &str, pos: usize, ch: char) -> bool {
     let after = &input[pos + ch.len_utf8()..];
     // 前: `N日` か `M/D` (年/月/日 の前に 4 桁の年が付いてもよい)
     let mut slash_day = None;
+    let mut kanji_day = None;
     if let Some(rest) = before.strip_suffix('\u{65E5}') {
         match trailing_number(rest) {
-            Some((d, _)) if (1..=31).contains(&d) => {}
+            Some((d, _)) if (1..=31).contains(&d) => kanji_day = Some(d),
             _ => return false,
         }
     } else {
@@ -231,7 +232,11 @@ pub(super) fn hyphen_is_date_range(input: &str, pos: usize, ch: char) -> bool {
                     .next()
                     .is_some_and(|c| matches!(c, ':' | '.' | '%' | '\u{FF1A}'))
         }
-        None => false,
+        // `24日-25日`: 前が N日 の時は、 後ろも大きい方の N日 なら同じ月の日の範囲
+        None => {
+            tail.starts_with('\u{65E5}')
+                && kanji_day.is_some_and(|from| from < first && first <= 31)
+        }
     }
 }
 
